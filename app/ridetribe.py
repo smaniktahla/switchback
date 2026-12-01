@@ -95,7 +95,7 @@ class Tribe:
     # ---------------------------------------------------------------- profiles
     def _prof(self, uid):
         r = self.s.one("SELECT * FROM rt_profiles WHERE user_id=?", uid)
-        return dict(r) if r else {"user_id": uid, "display_name": "", "discoverable": 1, "styles": "[]", "dist_min_km": None, "dist_max_km": None, "home": None}
+        return dict(r) if r else {"user_id": uid, "display_name": "", "discoverable": 0, "styles": "[]", "dist_min_km": None, "dist_max_km": None, "home": None, "new": True}
 
     def profile_view(self, viewer, uid):
         """What `viewer` may see of `uid`. The single place that decides field visibility."""
@@ -130,7 +130,7 @@ class Tribe:
         home = p["home"]
         if "home" in req:
             home = None if req["home"] is None else json.dumps({"point": _pt(req["home"].get("point"), "Home"), "label": str(req["home"].get("label", "Home"))[:60]})
-        disc = int(bool(req.get("discoverable", p["discoverable"])))
+        disc = int(bool(req.get("discoverable", 1 if p.get("new") else p["discoverable"])))   # opt-in: saving a RideTribe profile makes you discoverable unless you say no
         self.s.x("""INSERT INTO rt_profiles(user_id, display_name, discoverable, styles, dist_min_km, dist_max_km, home, updated) VALUES(?,?,?,?,?,?,?,?)
                     ON CONFLICT(user_id) DO UPDATE SET display_name=excluded.display_name, discoverable=excluded.discoverable, styles=excluded.styles,
                     dist_min_km=excluded.dist_min_km, dist_max_km=excluded.dist_max_km, home=excluded.home, updated=excluded.updated""",
@@ -152,8 +152,8 @@ class Tribe:
     # ---------------------------------------------------------------- discovery
     def discover(self, viewer, q="", style=None, category=None):
         q = (q or "").strip().lower()[:40]
-        rows = self.s.q("""SELECT u.id FROM users u LEFT JOIN rt_profiles p ON p.user_id=u.id
-                           WHERE u.disabled=0 AND u.id<>? AND COALESCE(p.discoverable,1)=1
+        rows = self.s.q("""SELECT u.id FROM users u JOIN rt_profiles p ON p.user_id=u.id
+                           WHERE u.disabled=0 AND u.id<>? AND p.discoverable=1
                              AND (?='' OR lower(u.username) LIKE ? OR lower(COALESCE(p.display_name,'')) LIKE ?)
                            ORDER BY u.username LIMIT 200""", viewer, q, f"%{q}%", f"%{q}%")
         out = []

@@ -31,6 +31,7 @@ def fake_gh(a, b, prof="car"):
 @pytest.fixture(scope="module")
 def rt():
     os.environ["SWITCHBACK_DATA"] = tempfile.mkdtemp(); os.environ["SWITCHBACK_AUTH"] = "on"; os.environ["RIDETRIBE_OPEN_SIGNUP"] = "1"
+    os.environ["RIDETRIBE_ENABLED"] = "1"; os.environ["RIDETRIBE_RIDER_INVITES"] = "1"
     sys.path.insert(0, str(APP))
     spec = importlib.util.spec_from_file_location("server_rt_under_test", APP / "server.py"); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
     m.gh_route = fake_gh
@@ -67,6 +68,8 @@ def test_discovery_filters_and_never_shows_locations(rt):
     assert st == 200 and [x["username"] for x in d["riders"]] == ["alice"]
     assert all("home" not in x and all("make_model" not in b for b in x["bikes"]) for x in d["riders"])
     names = lambda q: [x["username"] for x in r["bob"].get("/api/rt/discover" + q)[1]["riders"]]
+    m.STORE.create_user("legacyuser", PW)                                           # a Switchback user who never opened RideTribe
+    assert "legacyuser" not in names("")
     assert names("?style=scenic") == ["carol"] and names("?category=sport-touring") == ["alice"]
     r["dave"].post("/api/rt/profile", {"discoverable": False})
     assert "dave" not in names("") and r["bob"].get(f"/api/rt/riders/{ids['dave']}")[0] == 404
@@ -161,6 +164,9 @@ def test_auth_and_input_hardening(rt):
 
 def test_invite_link_makes_buddies_and_signup_can_be_closed(rt):
     m, r, ids = rt
+    m.RIDER_INVITES = False
+    assert r["bob"].post("/api/rt/invite-link")[0] == 403                          # rider invites are a separate opt-in
+    m.RIDER_INVITES = True
     st, t = r["bob"].post("/api/rt/invite-link"); assert st == 200
     e = Client(r["bob"].port); assert e.post("/api/accept", {"token": t["token"], "username": "erin", "password": PW})[0] == 200
     assert e.get(f"/api/rt/riders/{ids['bob']}")[1]["relationship"] == "buddy"

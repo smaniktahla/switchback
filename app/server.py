@@ -285,6 +285,9 @@ class H(SimpleHTTPRequestHandler):
             if path.startswith("/api/invite/"):
                 r = STORE.peek_token(path.rsplit("/", 1)[1], "invite")
                 return ok_json(self, {"role": r["role"]})
+            if path.startswith("/api/rt/") or path == "/static/ridetribe.html":
+                if not RIDETRIBE:
+                    return self.send_error(404)
             if path.startswith("/api/rt/"):
                 from urllib.parse import parse_qs, urlsplit
                 qs = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
@@ -344,13 +347,15 @@ class H(SimpleHTTPRequestHandler):
             if p == "/api/accept":
                 t = STORE.peek_token(req.get("token"), "invite")
                 uid = STORE.create_user(req.get("username", ""), req.get("password", ""), t["role"] or "rider"); STORE.use_token(req["token"])
-                if (t["note"] or "").startswith("buddy:") and STORE.user(int(t["note"][6:])):      # a rider's invite link: you accepted their invitation
-                    RT.request_buddy(int(t["note"][6:]), uid); RT.accept_buddy(uid, int(t["note"][6:]))
+                if RIDETRIBE and (t["note"] or "").startswith("buddy:") and t["note"][6:].isdigit() and STORE.user(int(t["note"][6:])):
+                    RT.request_buddy(int(t["note"][6:]), uid); RT.accept_buddy(uid, int(t["note"][6:]))      # accepted a rider's invitation
                 return ok_json(self, {"ok": True}, cookie=self.cookie(STORE.new_session(uid)))
             if p == "/api/reset":
                 t = STORE.peek_token(req.get("token"), "reset")
                 STORE.set_password(t["user_id"], req.get("password", "")); STORE.use_token(req["token"])
                 return ok_json(self, {"ok": True}, cookie=self.cookie(STORE.new_session(t["user_id"])))
+            if p.startswith("/api/rt/") and not RIDETRIBE:
+                raise ApiError(404, "Not found.")
             if p == "/api/rt/signup":
                 if not (AUTH_ON and OPEN_SIGNUP):
                     raise ApiError(403, "Sign-up is by invitation on this server.")
@@ -412,10 +417,16 @@ class H(SimpleHTTPRequestHandler):
             ok_json(self, {"error": str(e)}, 400)
 
 
-from ridetribe import Tribe  # noqa: E402  (RideTribe: group rides on top of accounts and roads)
-RT = Tribe(STORE, lambda req, user: build(req, user), lambda a, b, prof="car": gh_route(a, b, prof), lambda route, name: gpx(route, name),
-           lambda uid=None: DATA["candidates"] + (STORE.roads_for(uid) if uid else []))
-OPEN_SIGNUP = os.environ.get("RIDETRIBE_OPEN_SIGNUP") == "1"           # self-service accounts; off by default (invite links still work)
+# RideTribe is OFF unless RIDETRIBE_ENABLED=1: when off, no rt_* tables are created and every RideTribe route and page is 404,
+# so merging this code changes nothing for an existing Switchback install.
+RIDETRIBE = os.environ.get("RIDETRIBE_ENABLED") == "1"
+OPEN_SIGNUP = RIDETRIBE and os.environ.get("RIDETRIBE_OPEN_SIGNUP") == "1"         # self-service accounts; separate opt-in
+RIDER_INVITES = RIDETRIBE and os.environ.get("RIDETRIBE_RIDER_INVITES") == "1"     # riders (not only admins) may mint invites; separate opt-in
+RT = None
+if RIDETRIBE:
+    from ridetribe import Tribe  # noqa: E402
+    RT = Tribe(STORE, lambda req, user: build(req, user), lambda a, b, prof="car": gh_route(a, b, prof), lambda route, name: gpx(route, name),
+               lambda uid=None: DATA["candidates"] + (STORE.roads_for(uid) if uid else []))
 
 
 def rt_get(h, path, qs):
@@ -461,7 +472,9 @@ def rt_post(h, p, req, u):
         return RT.unblock(me, int(req["id"]))
     if p == "/api/rt/grant":
         return RT.set_grant(me, int(req["id"]), req.get("field"), bool(req.get("on")))
-    if p == "/api/rt/invite-link":                                      # any rider can invite a friend; accepting makes you buddies
+    if p == "/api/rt/invite-link":                                      # a rider invites a friend; accepting makes you buddies
+        if not RIDER_INVITES and u["role"] != "admin":
+            raise ApiError(403, "Invites are admin-only on this server.")
         t, exp = STORE.create_token("invite", me, role="rider", note=f"buddy:{me}"); return {"token": t, "expires": exp}
     if p == "/api/rt/rides":
         return RT.create_ride(me, req)

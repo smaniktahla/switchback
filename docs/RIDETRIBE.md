@@ -6,8 +6,17 @@
 
 Group motorcycle rides on top of Switchback's accounts, ranked roads and routing. Open `/static/ridetribe.html`.
 
+## Switches (all off by default; an existing Switchback install is unchanged until you opt in)
+| Env var | Effect |
+|---|---|
+| `RIDETRIBE_ENABLED=1` | Turns RideTribe on: creates its `rt_*` tables and serves `/api/rt/*` and `/static/ridetribe.html`. Off means 404 everywhere and no tables. |
+| `RIDETRIBE_OPEN_SIGNUP=1` | Anyone can create an account. Needs RideTribe on. |
+| `RIDETRIBE_RIDER_INVITES=1` | Riders, not only admins, can create account-creating buddy invite links. Needs RideTribe on. |
+
+Discovery is opt-in: only riders who have saved a RideTribe profile, and have not turned discovery off, can be found. Existing Switchback users who never open RideTribe are invisible.
+
 ## What works
-- **Onboarding:** self sign-up (`RIDETRIBE_OPEN_SIGNUP=1`, off by default) or a one-time invite link that any rider can create. Accepting a link makes you buddies with the inviter.
+- **Onboarding:** self sign-up (`RIDETRIBE_OPEN_SIGNUP=1`) or a one-time buddy invite link, created by admins or by riders if `RIDETRIBE_RIDER_INVITES=1`. Accepting a link makes you buddies with the inviter.
 - **Profile:** display name, ride styles (twisties, touring, scenic, adventure, social), preferred distance range, discoverable on/off, and private home.
 - **Bikes:** several per rider. The category is visible on your profile; make and model stay private unless shared.
 - **Discovery:** search by name, filter by ride style or bike category. Never shows locations or bike models, even ones you were granted.
@@ -31,6 +40,6 @@ Twisty-road discovery covers selected VA/MD/WV roads within about 110 miles of W
 
 ## Run a dev instance
 ```
-SWITCHBACK_PORT=8945 SWITCHBACK_DATA=/tmp/rt-dev RIDETRIBE_OPEN_SIGNUP=1 SWITCHBACK_GH=http://<graphhopper>:8989 python app/server.py
+RIDETRIBE_ENABLED=1 RIDETRIBE_OPEN_SIGNUP=1 RIDETRIBE_RIDER_INVITES=1 SWITCHBACK_PORT=8945 SWITCHBACK_DATA=/tmp/rt-dev SWITCHBACK_GH=http://<graphhopper>:8989 python app/server.py
 ```
 Use a separate data directory; never point a dev instance at production data.
