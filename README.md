@@ -174,6 +174,19 @@ python scripts/mvp_build.py
 
 These scripts require the applicable regional OSM extracts and intermediate datasets.
 
+## Running tests
+
+From the repository root, install the test dependencies and run the suite:
+
+```bash
+pip install -r requirements-test.txt
+scripts/test.sh
+```
+
+The suite uses fictional candidate roads and stubbed routing. It needs no
+GraphHopper instance or generated data, and it can run offline once the
+dependencies are installed.
+
 ---
 
 ## Technology

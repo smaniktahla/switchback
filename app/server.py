@@ -18,7 +18,15 @@ from xml.sax.saxutils import escape
 HERE = Path(__file__).resolve().parent
 GH = os.environ.get("SWITCHBACK_GH", "http://localhost:8989")
 PORT = int(os.environ.get("SWITCHBACK_PORT", "8940"))
-DATA = json.load(open(HERE / "data" / "candidates.json"))
+CANDIDATES_PATH = Path(os.environ.get("SWITCHBACK_CANDIDATES", HERE / "data" / "candidates.json"))
+try:
+    with CANDIDATES_PATH.open() as candidates_file:
+        DATA = json.load(candidates_file)
+except FileNotFoundError:
+    raise SystemExit(
+        f"Switchback candidates file not found: {CANDIDATES_PATH}. "
+        "Set SWITCHBACK_CANDIDATES to an existing candidates JSON file."
+    ) from None
 sys.path.insert(0, str(HERE.parent / "src"))
 from store import ROAD_ID_BASE, ApiError, Store, check_password            # noqa: E402
 

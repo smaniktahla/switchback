@@ -1,0 +1,68 @@
+{
+  "_comment": "Author: Codex. Made-up roads and measurements for tests.",
+  "coverage": "Fictional candidate roads in VA/MD/WV",
+  "weights": {
+    "twistiness": 1,
+    "corner_chain": 1,
+    "flow": 1,
+    "speed": 1,
+    "traffic": 1,
+    "length": 1
+  },
+  "candidates": [
+    {
+      "id": 1,
+      "family": "Mockingfern Bend",
+      "name": "Mockingfern Bend",
+      "ref": "",
+      "state": "VA",
+      "line": [[-78.36, 38.58], [-78.37, 38.59], [-78.39, 38.57]],
+      "metrics": {
+        "deg_per_km": 270,
+        "longest_corner_chain": 7,
+        "hard_per_km": 0,
+        "longest_clear_m": 4140,
+        "pub_junctions_per_km": 0.5,
+        "speed_median_mph": 40,
+        "aadt": 700,
+        "length_km": 4.14
+      }
+    },
+    {
+      "id": 2,
+      "family": "Paperbirch Ridge",
+      "name": "Paperbirch Ridge",
+      "ref": "",
+      "state": "MD",
+      "line": [[-78.45, 39.68], [-78.47, 39.67], [-78.49, 39.68]],
+      "metrics": {
+        "deg_per_km": 230,
+        "longest_corner_chain": 5,
+        "hard_per_km": 0.25,
+        "longest_clear_m": 2100,
+        "pub_junctions_per_km": 1,
+        "speed_median_mph": 35,
+        "aadt": 1300,
+        "length_km": 4.08
+      }
+    },
+    {
+      "id": 3,
+      "family": "Slatefin Hollow",
+      "name": "Slatefin Hollow",
+      "ref": "",
+      "state": "WV",
+      "line": [[-78.86, 39.31], [-78.88, 39.33], [-78.90, 39.32]],
+      "metrics": {
+        "deg_per_km": 310,
+        "longest_corner_chain": 8,
+        "hard_per_km": 0,
+        "longest_clear_m": 4840,
+        "pub_junctions_per_km": 0.4,
+        "speed_median_mph": 45,
+        "aadt": null,
+        "length_km": 4.84
+      }
+    }
+  ]
+}
