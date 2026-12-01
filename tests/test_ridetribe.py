@@ -98,7 +98,7 @@ def test_buddies_and_directional_grants(rt):
     assert "home" not in d and "make_model" not in d["bikes"][0]
 
 
-def test_ride_flow_each_rider_sees_only_permitted_information(rt):
+def test_ride_flow_each_rider_sees_only_permitted_information(rt, monkeypatch):
     m, r, ids = rt; a, b, c = r["alice"], r["bob"], r["carol"]
     road = m.DATA["candidates"][0]
     st, roads = a.get(f"/api/rt/roads?lon={road['line'][0][0]}&lat={road['line'][0][1]}&max_km=30")
@@ -138,6 +138,49 @@ def test_ride_flow_each_rider_sees_only_permitted_information(rt):
     assert f"{HOME_C[1]:.6f}" in ptxt and f"{HOME_A[1]:.6f}" not in ptxt and f"{HOME_B[1]:.6f}" not in ptxt
     assert r["dave"].get(f"/api/rt/rides/{rid}/gpx")[0] == 404
     assert r["dave"].get(f"/api/rt/rides/{rid}/gpx?personal=1")[0] == 404
+    monkeypatch.setattr(m.RT, "gpx", lambda route, name: route)
+    personal = m.RT.ride_gpx(ids["carol"], rid, personal=True)
+    approach, *_, returning = personal["parts"]
+    assert approach["label"] == "your approach"
+    assert returning["label"] == "your return"
+    for part, leg in ((approach, "approach"), (returning, "return")):
+        assert part["kind"] == "connector"
+        assert personal["points"][part["i0"]:part["i1"] + 1] == vc["my_legs"][leg]["points"]
+
+
+def test_disabled_attendee_is_hidden_and_blocking_revokes_ride_access(rt):
+    m, riders, _ = rt
+    organizer, invitee = Client(riders["alice"].port), Client(riders["alice"].port)
+    for client, username in ((organizer, "ridehost"), (invitee, "rideguest")):
+        assert client.post("/api/rt/signup", {"username": username, "password": PW})[0] == 200
+    organizer_id = organizer.get("/api/rt/me")[1]["id"]
+    invitee_id = invitee.get("/api/rt/me")[1]["id"]
+    assert organizer.post("/api/rt/buddy/request", {"id": invitee_id})[0] == 200
+    assert invitee.post("/api/rt/buddy/accept", {"id": organizer_id})[0] == 200
+
+    rides = []
+    for host, guest, guest_id in ((organizer, invitee, invitee_id), (invitee, organizer, organizer_id)):
+        status, ride = host.post("/api/rt/rides", {"ride_type": "scenic", "meetup": {"point": MEETUP}})
+        assert status == 200
+        assert host.post("/api/rt/rides/invite", {"ride": ride["id"], "id": guest_id})[0] == 200
+        path = f"/api/rt/rides/{ride['id']}"
+        assert guest.get(path)[0] == 200
+        assert guest.get(f"{path}/gpx")[0] == 200
+        rides.append(path)
+
+    m.STORE.set_disabled(invitee_id, True)
+    status, ride = organizer.get(rides[0])
+    assert status == 200
+    assert [attendee["id"] for attendee in ride["attendees"]] == [organizer_id]
+    assert organizer.get(f"/api/rt/riders/{invitee_id}")[0] == 404
+    m.STORE.set_disabled(invitee_id, False)
+    assert invitee.post("/api/login", {"username": "rideguest", "password": PW})[0] == 200
+
+    assert invitee.post("/api/rt/block", {"id": organizer_id})[0] == 200
+    for path, guest, host in ((rides[0], invitee, organizer), (rides[1], organizer, invitee)):
+        assert guest.get(path)[0] == 404
+        assert guest.get(f"{path}/gpx")[0] == 404
+        assert host.get(path)[0] == 200
 
 
 def test_revocation_and_blocking(rt):

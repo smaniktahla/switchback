@@ -199,8 +199,12 @@ class Tribe:
     def block(self, a, b):
         if a == b:
             raise ApiError(400, "That is you.")
-        self.remove_buddy(a, b)
-        self.s.x("INSERT OR IGNORE INTO rt_blocks(blocker, blocked) VALUES(?,?)", a, b)
+        with self.s.lock:
+            self.remove_buddy(a, b)
+            self.s.x("INSERT OR IGNORE INTO rt_blocks(blocker, blocked) VALUES(?,?)", a, b)
+            self.s.x("""DELETE FROM rt_attendees
+                        WHERE (user_id=? AND ride_id IN (SELECT id FROM rt_rides WHERE organizer=?))
+                           OR (user_id=? AND ride_id IN (SELECT id FROM rt_rides WHERE organizer=?))""", b, a, a, b)
         return {"status": "blocked"}
 
     def unblock(self, a, b):
@@ -273,9 +277,10 @@ class Tribe:
         r = self._ride(uid, rid)
         if r["organizer"] != uid:
             raise ApiError(403, "Only the organizer invites.")
-        if self.buddy_status(uid, invitee) != "buddy":
-            raise ApiError(403, "Invite buddies only.")
-        self.s.x("INSERT OR IGNORE INTO rt_attendees(ride_id, user_id, rsvp, updated) VALUES(?,?,?,?)", rid, invitee, "invited", int(time.time()))
+        with self.s.lock:
+            if self.buddy_status(uid, invitee) != "buddy":
+                raise ApiError(403, "Invite buddies only.")
+            self.s.x("INSERT OR IGNORE INTO rt_attendees(ride_id, user_id, rsvp, updated) VALUES(?,?,?,?)", rid, invitee, "invited", int(time.time()))
         return {"ok": True}
 
     def rsvp(self, uid, rid, answer):
@@ -308,7 +313,8 @@ class Tribe:
         r = self._ride(viewer, rid)
         attendees = []
         for a in self.s.q("SELECT user_id, rsvp FROM rt_attendees WHERE ride_id=? ORDER BY user_id", rid):
-            if a["user_id"] != viewer and self.blocked(viewer, a["user_id"]):
+            user = self.s.user(a["user_id"])
+            if not user or user["disabled"] or (a["user_id"] != viewer and self.blocked(viewer, a["user_id"])):
                 continue
             v = self.profile_view(viewer, a["user_id"]); v.pop("home", None)      # a ride never exposes anyone's home
             attendees.append({**{k: v[k] for k in ("id", "username", "display_name", "bikes")}, "rsvp": a["rsvp"]})
@@ -343,5 +349,7 @@ class Tribe:
                 pts = ap + route["points"] + rt
                 parts = [{"kind": "connector", "label": "your approach", "i0": 0, "i1": n0 - 1, "km": legs["approach"]["km"], "ext": False}]
                 parts += [dict(p, i0=p["i0"] + n0, i1=p["i1"] + n0) for p in route["parts"]]
+                parts.append({"kind": "connector", "label": "your return", "i0": len(pts) - len(rt), "i1": len(pts) - 1,
+                              "km": legs["return"]["km"], "ext": False})
                 route = {"points": pts, "parts": parts}
         return self.gpx(route, r["title"])

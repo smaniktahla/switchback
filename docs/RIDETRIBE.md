@@ -1,7 +1,10 @@
 # RideTribe
 
 - Author: Claude (Claude Code on AI2)
+- Contributors: Codex
 - Requested by: Salil (handoff authored by ChatGPT: smaniktahla/design-specs issue #23)
+- Created: 2026-11-30
+- Last revised by: Codex
 - Status: working MVP slice on a development instance; not deployed, not publicly exposed.
 
 Group motorcycle rides on top of Switchback's accounts, ranked roads and routing. Open `/static/ridetribe.html`.
@@ -21,6 +24,7 @@ Discovery is opt-in: only riders who have saved a RideTribe profile, and have no
 - **Bikes:** several per rider. The category is visible on your profile; make and model stay private unless shared.
 - **Discovery:** search by name, filter by ride style or bike category. Never shows locations or bike models, even ones you were granted.
 - **Buddies:** mutual request and accept, remove, block. Blocking hides each rider from the other everywhere (404).
+  Removing a buddy does not remove them from rides.
 - **Sharing:** directional, per buddy, per field (`home`, `bike_models`), and revocable. Being buddies grants nothing by itself, and removing a buddy drops all grants both ways.
 - **Rides:** a type, date, meetup, stops and destination.
   - **Twisties rides** use Switchback's ranked roads near the meetup. The group route keeps each chosen road's own geometry, with GraphHopper connectors between them.
