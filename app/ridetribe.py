@@ -1,0 +1,355 @@
+"""RideTribe: group ride orchestration on top of Switchback accounts, roads and routing.
+
+Author: Claude (Claude Code on AI2). Spec: smaniktahla/design-specs issue #23 (Motorcycle Group Ride Orchestration / RideTribe).
+
+Privacy model (enforced here, on every read and export, never only in the UI):
+  * Profiles are public to signed-in users only if discoverable: display name, username, ride styles, distance range and
+    motorcycle CATEGORIES. Never locations. Exact make/model and home are private by default.
+  * Buddies are mutual (request + accept). Being a buddy grants nothing by itself.
+  * Grants are directional and per field: owner -> grantee for "home" or "bike_models". Only accepted buddies can hold
+    grants; removing or blocking a buddy revokes both directions.
+  * A ride is visible to its organizer and invited riders only. Every viewer gets the same group itinerary
+    (meetup, stops, chosen roads, destination). Personal approach/return legs are computed for the viewer only, from the
+    viewer's own home, and never include anyone else's home. GPX export follows the same rule.
+  * Blocking hides each user from the other everywhere (404, not 403, so existence is not confirmed).
+"""
+import json
+import math
+import time
+
+from store import ApiError
+
+STYLES = ["twisties", "touring", "scenic", "adventure", "social"]          # proposed taxonomy, extensible
+BIKE_CATEGORIES = ["sport", "cruiser", "adv", "dirt", "touring", "sport-touring", "naked", "dual-sport", "other"]
+RIDE_TYPES = {   # honest capabilities: only twisties uses Switchback's ranked road data; the rest route point-to-point
+    "twisties": {"label": "Twisties", "roads": True, "connectors": "twisty"},
+    "standard": {"label": "Point to point", "roads": False, "connectors": "fast"},
+    "touring": {"label": "Long-distance / touring", "roads": False, "connectors": "fast", "note": "Routed point to point; no touring-specific data yet."},
+    "scenic": {"label": "Relaxed scenic", "roads": False, "connectors": "fast", "note": "No scenic data yet; routed point to point."},
+    "adventure": {"label": "Adventure / off-road", "roads": False, "connectors": "fast", "note": "No off-road data; routed on paved roads only."},
+}
+GRANT_FIELDS = ("home", "bike_models")
+RSVP = ("invited", "yes", "maybe", "no")
+COVERAGE = "Twisty-road discovery covers selected VA/MD/WV roads within about 110 miles of Washington, DC. Not nationwide."
+
+
+def _pt(v, what):
+    """Validate a [lon, lat] point."""
+    try:
+        lon, lat = float(v[0]), float(v[1])
+    except Exception:
+        raise ApiError(400, f"{what} must be [lon, lat].")
+    if not (-180 <= lon <= 180 and -90 <= lat <= 90):
+        raise ApiError(400, f"{what} is out of range.")
+    return [round(lon, 6), round(lat, 6)]
+
+
+def _hav_km(a, b):
+    la1, la2 = math.radians(a[1]), math.radians(b[1]); dl = math.radians(b[0] - a[0]); dp = la2 - la1
+    h = math.sin(dp / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin(dl / 2) ** 2
+    return 6371.0 * 2 * math.asin(math.sqrt(h))
+
+
+class Tribe:
+    def __init__(self, store, build, gh_route, gpx, candidates):
+        self.s, self.build, self.gh_route, self.gpx, self.cands = store, build, gh_route, gpx, candidates
+        store.db.executescript("""
+            CREATE TABLE IF NOT EXISTS rt_profiles(user_id INTEGER PRIMARY KEY, display_name TEXT NOT NULL DEFAULT '',
+                discoverable INTEGER NOT NULL DEFAULT 1, styles TEXT NOT NULL DEFAULT '[]', dist_min_km INTEGER, dist_max_km INTEGER,
+                home TEXT, updated INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS rt_bikes(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, category TEXT NOT NULL,
+                make_model TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS rt_buddies(lo INTEGER NOT NULL, hi INTEGER NOT NULL, status TEXT NOT NULL, requested_by INTEGER NOT NULL,
+                created INTEGER NOT NULL, PRIMARY KEY(lo, hi));
+            CREATE TABLE IF NOT EXISTS rt_blocks(blocker INTEGER NOT NULL, blocked INTEGER NOT NULL, PRIMARY KEY(blocker, blocked));
+            CREATE TABLE IF NOT EXISTS rt_grants(owner INTEGER NOT NULL, grantee INTEGER NOT NULL, field TEXT NOT NULL, created INTEGER NOT NULL,
+                PRIMARY KEY(owner, grantee, field));
+            CREATE TABLE IF NOT EXISTS rt_rides(id INTEGER PRIMARY KEY AUTOINCREMENT, organizer INTEGER NOT NULL, title TEXT NOT NULL,
+                ride_type TEXT NOT NULL, ride_date TEXT NOT NULL DEFAULT '', meetup TEXT NOT NULL, stops TEXT NOT NULL DEFAULT '[]',
+                roads TEXT NOT NULL DEFAULT '[]', destination TEXT, created INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS rt_attendees(ride_id INTEGER NOT NULL, user_id INTEGER NOT NULL, rsvp TEXT NOT NULL, updated INTEGER NOT NULL,
+                PRIMARY KEY(ride_id, user_id));
+        """)
+
+    # ---------------------------------------------------------------- relationships
+    def blocked(self, a, b):
+        return bool(self.s.one("SELECT 1 FROM rt_blocks WHERE (blocker=? AND blocked=?) OR (blocker=? AND blocked=?)", a, b, b, a))
+
+    def buddy_status(self, a, b):
+        r = self.s.one("SELECT status, requested_by FROM rt_buddies WHERE lo=? AND hi=?", min(a, b), max(a, b))
+        if not r:
+            return "none"
+        if r["status"] == "accepted":
+            return "buddy"
+        return "requested" if r["requested_by"] == a else "pending"     # requested = I asked; pending = they asked me
+
+    def granted(self, owner, grantee, field):
+        return owner == grantee or bool(self.s.one("SELECT 1 FROM rt_grants WHERE owner=? AND grantee=? AND field=?", owner, grantee, field))
+
+    def _visible_user(self, viewer, uid):
+        u = self.s.user(uid)
+        if not u or u["disabled"] or self.blocked(viewer, uid):
+            raise ApiError(404, "No such rider.")
+        return u
+
+    # ---------------------------------------------------------------- profiles
+    def _prof(self, uid):
+        r = self.s.one("SELECT * FROM rt_profiles WHERE user_id=?", uid)
+        return dict(r) if r else {"user_id": uid, "display_name": "", "discoverable": 0, "styles": "[]", "dist_min_km": None, "dist_max_km": None, "home": None, "new": True}
+
+    def profile_view(self, viewer, uid):
+        """What `viewer` may see of `uid`. The single place that decides field visibility."""
+        u = self._visible_user(viewer, uid)
+        p = self._prof(uid); me = viewer == uid; rel = "self" if me else self.buddy_status(viewer, uid)
+        if not me and not p["discoverable"] and rel != "buddy" and not self._share_ride(viewer, uid):
+            raise ApiError(404, "No such rider.")
+        bikes = [dict(r) for r in self.s.q("SELECT id, category, make_model FROM rt_bikes WHERE user_id=? ORDER BY id", uid)]
+        show_models = me or (rel == "buddy" and self.granted(uid, viewer, "bike_models"))
+        out = {"id": uid, "username": u["username"], "display_name": p["display_name"] or u["username"], "styles": json.loads(p["styles"]),
+               "dist_min_km": p["dist_min_km"], "dist_max_km": p["dist_max_km"], "relationship": rel,
+               "bikes": [{"id": b["id"], "category": b["category"], **({"make_model": b["make_model"]} if show_models and b["make_model"] else {})} for b in bikes]}
+        if p["home"] and (me or (rel == "buddy" and self.granted(uid, viewer, "home"))):
+            out["home"] = json.loads(p["home"])
+        if me:
+            out["discoverable"] = bool(p["discoverable"])
+            out["grants_given"] = [dict(r) for r in self.s.q("SELECT grantee, field FROM rt_grants WHERE owner=? ORDER BY grantee, field", uid)]
+        return out
+
+    def set_profile(self, uid, req):
+        p = self._prof(uid)
+        name = str(req.get("display_name", p["display_name"]) or "").strip()[:40]
+        styles = req.get("styles", json.loads(p["styles"]))
+        if not isinstance(styles, list) or any(s not in STYLES for s in styles):
+            raise ApiError(400, f"Ride styles must be from {STYLES}.")
+        dmin, dmax = req.get("dist_min_km", p["dist_min_km"]), req.get("dist_max_km", p["dist_max_km"])
+        for d in (dmin, dmax):
+            if d is not None and (not isinstance(d, int) or not 0 <= d <= 2000):
+                raise ApiError(400, "Distances are whole km between 0 and 2000.")
+        if dmin is not None and dmax is not None and dmin > dmax:
+            raise ApiError(400, "Minimum distance is larger than maximum.")
+        home = p["home"]
+        if "home" in req:
+            home = None if req["home"] is None else json.dumps({"point": _pt(req["home"].get("point"), "Home"), "label": str(req["home"].get("label", "Home"))[:60]})
+        disc = int(bool(req.get("discoverable", 1 if p.get("new") else p["discoverable"])))   # opt-in: saving a RideTribe profile makes you discoverable unless you say no
+        self.s.x("""INSERT INTO rt_profiles(user_id, display_name, discoverable, styles, dist_min_km, dist_max_km, home, updated) VALUES(?,?,?,?,?,?,?,?)
+                    ON CONFLICT(user_id) DO UPDATE SET display_name=excluded.display_name, discoverable=excluded.discoverable, styles=excluded.styles,
+                    dist_min_km=excluded.dist_min_km, dist_max_km=excluded.dist_max_km, home=excluded.home, updated=excluded.updated""",
+                 uid, name, disc, json.dumps(sorted(set(styles))), dmin, dmax, home, int(time.time()))
+        return self.profile_view(uid, uid)
+
+    def add_bike(self, uid, req):
+        cat = req.get("category")
+        if cat not in BIKE_CATEGORIES:
+            raise ApiError(400, f"Category must be one of {BIKE_CATEGORIES}.")
+        if self.s.one("SELECT COUNT(*) c FROM rt_bikes WHERE user_id=?", uid)["c"] >= 10:
+            raise ApiError(400, "Ten bikes is the limit.")
+        cur = self.s.x("INSERT INTO rt_bikes(user_id, category, make_model, created) VALUES(?,?,?,?)", uid, cat, str(req.get("make_model", "")).strip()[:60], int(time.time()))
+        return {"id": cur.lastrowid}
+
+    def delete_bike(self, uid, bid):
+        self.s.x("DELETE FROM rt_bikes WHERE id=? AND user_id=?", bid, uid)
+
+    # ---------------------------------------------------------------- discovery
+    def discover(self, viewer, q="", style=None, category=None):
+        q = (q or "").strip().lower()[:40]
+        rows = self.s.q("""SELECT u.id FROM users u JOIN rt_profiles p ON p.user_id=u.id
+                           WHERE u.disabled=0 AND u.id<>? AND p.discoverable=1
+                             AND (?='' OR lower(u.username) LIKE ? OR lower(COALESCE(p.display_name,'')) LIKE ?)
+                           ORDER BY u.username LIMIT 200""", viewer, q, f"%{q}%", f"%{q}%")
+        out = []
+        for r in rows:
+            if self.blocked(viewer, r["id"]):
+                continue
+            v = self.profile_view(viewer, r["id"])
+            v.pop("home", None)                    # discovery never carries a location, even when granted
+            for b in v["bikes"]:
+                b.pop("make_model", None)
+            if style and style not in v["styles"]:
+                continue
+            if category and category not in {b["category"] for b in v["bikes"]}:
+                continue
+            out.append(v)
+        return out
+
+    # ---------------------------------------------------------------- buddies, blocks, grants
+    def request_buddy(self, a, b):
+        if a == b:
+            raise ApiError(400, "That is you.")
+        self._visible_user(a, b)
+        lo, hi = min(a, b), max(a, b); st = self.buddy_status(a, b)
+        if st == "buddy":
+            return {"status": "buddy"}
+        if st == "pending":                      # they already asked: requesting back accepts
+            return self.accept_buddy(a, b)
+        self.s.x("INSERT OR IGNORE INTO rt_buddies(lo, hi, status, requested_by, created) VALUES(?,?,?,?,?)", lo, hi, "pending", a, int(time.time()))
+        return {"status": "requested"}
+
+    def accept_buddy(self, a, b):
+        if self.buddy_status(a, b) != "pending":
+            raise ApiError(404, "No request from that rider.")
+        self.s.x("UPDATE rt_buddies SET status='accepted' WHERE lo=? AND hi=?", min(a, b), max(a, b))
+        return {"status": "buddy"}
+
+    def remove_buddy(self, a, b):
+        with self.s.lock:
+            self.s.x("DELETE FROM rt_buddies WHERE lo=? AND hi=?", min(a, b), max(a, b))
+            self.s.x("DELETE FROM rt_grants WHERE (owner=? AND grantee=?) OR (owner=? AND grantee=?)", a, b, b, a)
+        return {"status": "none"}
+
+    def block(self, a, b):
+        if a == b:
+            raise ApiError(400, "That is you.")
+        with self.s.lock:
+            self.remove_buddy(a, b)
+            self.s.x("INSERT OR IGNORE INTO rt_blocks(blocker, blocked) VALUES(?,?)", a, b)
+            self.s.x("""DELETE FROM rt_attendees
+                        WHERE (user_id=? AND ride_id IN (SELECT id FROM rt_rides WHERE organizer=?))
+                           OR (user_id=? AND ride_id IN (SELECT id FROM rt_rides WHERE organizer=?))""", b, a, a, b)
+        return {"status": "blocked"}
+
+    def unblock(self, a, b):
+        self.s.x("DELETE FROM rt_blocks WHERE blocker=? AND blocked=?", a, b)
+        return {"status": "none"}
+
+    def buddies(self, uid):
+        rows = self.s.q("SELECT lo, hi FROM rt_buddies WHERE lo=? OR hi=?", uid, uid)
+        out = []
+        for r in rows:
+            other = r["hi"] if r["lo"] == uid else r["lo"]
+            if not self.blocked(uid, other):
+                out.append(self.profile_view(uid, other))
+        return out
+
+    def set_grant(self, owner, grantee, field, on):
+        if field not in GRANT_FIELDS:
+            raise ApiError(400, f"Field must be one of {GRANT_FIELDS}.")
+        if on:
+            if self.buddy_status(owner, grantee) != "buddy":
+                raise ApiError(403, "You can only share with an accepted buddy.")
+            self.s.x("INSERT OR IGNORE INTO rt_grants(owner, grantee, field, created) VALUES(?,?,?,?)", owner, grantee, field, int(time.time()))
+        else:
+            self.s.x("DELETE FROM rt_grants WHERE owner=? AND grantee=? AND field=?", owner, grantee, field)
+        return {"ok": True}
+
+    # ---------------------------------------------------------------- rides
+    def _share_ride(self, a, b):
+        return bool(self.s.one("""SELECT 1 FROM rt_attendees x JOIN rt_attendees y ON x.ride_id=y.ride_id WHERE x.user_id=? AND y.user_id=?""", a, b))
+
+    def _ride(self, viewer, rid):
+        r = self.s.one("SELECT * FROM rt_rides WHERE id=?", rid)
+        if not r or not self.s.one("SELECT 1 FROM rt_attendees WHERE ride_id=? AND user_id=?", rid, viewer):
+            raise ApiError(404, "No such ride.")        # not invited looks identical to not existing
+        return r
+
+    def suggest_roads(self, near, max_km=60, limit=15):
+        near = _pt(near, "Near"); out = []
+        for c in self.cands():
+            km = _hav_km(near, c["line"][0])
+            if km <= float(max_km):
+                out.append({"id": c["id"], "name": c["name"], "ref": c.get("ref", ""), "score": c.get("score"), "km_away": round(km, 1),
+                            "length_km": c.get("metrics", {}).get("length_km"), "where": c.get("where", "")})
+        out.sort(key=lambda x: -(x["score"] or 0))
+        return {"roads": out[:limit], "coverage": COVERAGE}
+
+    def create_ride(self, uid, req):
+        rtype = req.get("ride_type", "twisties")
+        if rtype not in RIDE_TYPES:
+            raise ApiError(400, f"Ride type must be one of {list(RIDE_TYPES)}.")
+        title = str(req.get("title", "")).strip()[:80] or "Group ride"
+        meetup = {"point": _pt((req.get("meetup") or {}).get("point"), "Meetup"), "label": str((req.get("meetup") or {}).get("label", "Meetup"))[:60]}
+        stops = [{"point": _pt(s.get("point"), "Stop"), "label": str(s.get("label", "Stop"))[:60]} for s in (req.get("stops") or [])][:10]
+        dest = req.get("destination")
+        dest = {"point": _pt(dest.get("point"), "Destination"), "label": str(dest.get("label", "Destination"))[:60]} if dest else None
+        roads = [int(x) for x in (req.get("roads") or [])][:12]
+        if roads and not RIDE_TYPES[rtype]["roads"]:
+            raise ApiError(400, f"{RIDE_TYPES[rtype]['label']} rides do not use chosen roads.")
+        ids = {c["id"] for c in self.cands(uid)}
+        if any(r not in ids for r in roads):
+            raise ApiError(400, "Unknown road.")
+        with self.s.lock:
+            cur = self.s.x("INSERT INTO rt_rides(organizer, title, ride_type, ride_date, meetup, stops, roads, destination, created) VALUES(?,?,?,?,?,?,?,?,?)",
+                           uid, title, rtype, str(req.get("date", ""))[:20], json.dumps(meetup), json.dumps(stops), json.dumps(roads),
+                           json.dumps(dest) if dest else None, int(time.time()))
+            self.s.x("INSERT INTO rt_attendees(ride_id, user_id, rsvp, updated) VALUES(?,?,?,?)", cur.lastrowid, uid, "yes", int(time.time()))
+        return {"id": cur.lastrowid}
+
+    def invite(self, uid, rid, invitee):
+        r = self._ride(uid, rid)
+        if r["organizer"] != uid:
+            raise ApiError(403, "Only the organizer invites.")
+        with self.s.lock:
+            if self.buddy_status(uid, invitee) != "buddy":
+                raise ApiError(403, "Invite buddies only.")
+            self.s.x("INSERT OR IGNORE INTO rt_attendees(ride_id, user_id, rsvp, updated) VALUES(?,?,?,?)", rid, invitee, "invited", int(time.time()))
+        return {"ok": True}
+
+    def rsvp(self, uid, rid, answer):
+        self._ride(uid, rid)
+        if answer not in ("yes", "maybe", "no"):
+            raise ApiError(400, "RSVP is yes, maybe or no.")
+        self.s.x("UPDATE rt_attendees SET rsvp=?, updated=? WHERE ride_id=? AND user_id=?", answer, int(time.time()), rid, uid)
+        return {"ok": True}
+
+    def my_rides(self, uid):
+        rows = self.s.q("""SELECT r.id, r.title, r.ride_type, r.ride_date, r.organizer, a.rsvp FROM rt_rides r JOIN rt_attendees a ON a.ride_id=r.id
+                           WHERE a.user_id=? ORDER BY r.ride_date, r.id""", uid)
+        return [dict(r) for r in rows]
+
+    def _group_route(self, r, user):
+        meetup = json.loads(r["meetup"]); dest = json.loads(r["destination"]) if r["destination"] else None
+        stops = json.loads(r["stops"]); roads = json.loads(r["roads"]); rt = RIDE_TYPES[r["ride_type"]]
+        end = (dest or meetup)["point"]
+        if roads:
+            req = {"start": meetup["point"], "end": end, "loop": dest is None, "segments": [{"id": x} for x in roads], "connectors": rt["connectors"]}
+            route = self.build(req, user)
+        else:
+            pts, km = [meetup["point"]], 0.0
+            for s in stops + ([dest] if dest else []):
+                co, d, _t = self.gh_route(pts[-1], s["point"], "car"); pts += [c[:2] for c in co[1:]]; km += d / 1000
+            route = {"points": pts, "parts": [{"kind": "connector", "label": "group route", "i0": 0, "i1": len(pts) - 1, "km": round(km, 2), "ext": False}], "km": round(km, 1)}
+        return route
+
+    def ride_view(self, viewer, rid, with_route=True):
+        r = self._ride(viewer, rid)
+        attendees = []
+        for a in self.s.q("SELECT user_id, rsvp FROM rt_attendees WHERE ride_id=? ORDER BY user_id", rid):
+            user = self.s.user(a["user_id"])
+            if not user or user["disabled"] or (a["user_id"] != viewer and self.blocked(viewer, a["user_id"])):
+                continue
+            v = self.profile_view(viewer, a["user_id"]); v.pop("home", None)      # a ride never exposes anyone's home
+            attendees.append({**{k: v[k] for k in ("id", "username", "display_name", "bikes")}, "rsvp": a["rsvp"]})
+        out = {"id": r["id"], "title": r["title"], "ride_type": r["ride_type"], "ride_type_note": RIDE_TYPES[r["ride_type"]].get("note"),
+               "date": r["ride_date"], "organizer": r["organizer"], "meetup": json.loads(r["meetup"]), "stops": json.loads(r["stops"]),
+               "roads": json.loads(r["roads"]), "destination": json.loads(r["destination"]) if r["destination"] else None,
+               "attendees": attendees, "coverage": COVERAGE, "deferred": ["fuel stops", "timed-route weather"]}
+        if with_route:
+            u = self.s.user(r["organizer"])
+            out["group_route"] = self._group_route(r, u)
+            out["my_legs"] = self.my_legs(viewer, r)
+        return out
+
+    def my_legs(self, viewer, r):
+        """Approach and return legs from the VIEWER's own home only. Nobody else's home is ever read here."""
+        p = self._prof(viewer)
+        if not p["home"]:
+            return {"note": "Set a home in your profile to get your own approach and return legs."}
+        home = json.loads(p["home"])["point"]; meetup = json.loads(r["meetup"])["point"]
+        end = (json.loads(r["destination"]) if r["destination"] else json.loads(r["meetup"]))["point"]
+        a_co, a_d, _ = self.gh_route(home, meetup, "car"); b_co, b_d, _ = self.gh_route(end, home, "car")
+        return {"approach": {"points": [c[:2] for c in a_co], "km": round(a_d / 1000, 1)}, "return": {"points": [c[:2] for c in b_co], "km": round(b_d / 1000, 1)}}
+
+    def ride_gpx(self, viewer, rid, personal):
+        r = self._ride(viewer, rid)
+        route = self._group_route(r, self.s.user(r["organizer"]))
+        if personal:
+            legs = self.my_legs(viewer, r)
+            if "approach" in legs:
+                ap, rt = legs["approach"]["points"], legs["return"]["points"]
+                n0 = len(ap)
+                pts = ap + route["points"] + rt
+                parts = [{"kind": "connector", "label": "your approach", "i0": 0, "i1": n0 - 1, "km": legs["approach"]["km"], "ext": False}]
+                parts += [dict(p, i0=p["i0"] + n0, i1=p["i1"] + n0) for p in route["parts"]]
+                parts.append({"kind": "connector", "label": "your return", "i0": len(pts) - len(rt), "i1": len(pts) - 1,
+                              "km": legs["return"]["km"], "ext": False})
+                route = {"points": pts, "parts": parts}
+        return self.gpx(route, r["title"])

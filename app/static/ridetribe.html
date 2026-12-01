@@ -1,0 +1,181 @@
+<!doctype html>
+<!-- RideTribe UI. Author: Claude (Claude Code on AI2). Mobile-first; all privacy rules are enforced by the server, not here. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RideTribe</title><link rel="icon" href="/static/favicon.ico"><link rel="stylesheet" href="/static/vendor/leaflet.css">
+<style>
+:root{--bg:#111418;--card:#1b2027;--fg:#e8ecf1;--mut:#9aa6b2;--acc:#ff8a3d;--ok:#4cc38a;--bad:#e5484d}
+*{box-sizing:border-box}body{margin:0;font:15px/1.4 system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+header{display:flex;align-items:center;gap:.6rem;padding:.7rem 1rem;background:#0b0e11;position:sticky;top:0;z-index:5}
+header b{color:var(--acc);font-size:1.15rem}header span{margin-left:auto;color:var(--mut);font-size:.85rem}
+nav{display:flex;gap:.3rem;padding:.4rem;background:#0b0e11;overflow-x:auto}nav button{flex:1}
+main{padding:.8rem;max-width:720px;margin:auto}.card{background:var(--card);border-radius:10px;padding:.8rem;margin:.6rem 0}
+button{background:#2a313a;color:var(--fg);border:0;border-radius:8px;padding:.55rem .8rem;font:inherit;cursor:pointer}
+button.p{background:var(--acc);color:#111}button.on{outline:2px solid var(--acc)}button:disabled{opacity:.5}
+input,select{width:100%;padding:.55rem;border-radius:8px;border:1px solid #333b45;background:#0f1317;color:var(--fg);font:inherit;margin:.2rem 0 .5rem}
+label{color:var(--mut);font-size:.85rem}.row{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}.row>*{flex:1}
+.chips button{flex:0 0 auto;margin:.15rem;padding:.35rem .6rem;font-size:.85rem}.mut{color:var(--mut);font-size:.85rem}
+.pill{display:inline-block;background:#2a313a;border-radius:99px;padding:.1rem .5rem;margin:.1rem;font-size:.8rem}
+#map{height:320px;border-radius:10px;margin:.5rem 0}.err{color:var(--bad)}.okc{color:var(--ok)}
+</style></head><body>
+<header><b>RideTribe</b><small class="mut">on Switchback</small><span id="who"></span></header>
+<nav id="tabs" hidden><button data-t="rides" class="p">Rides</button><button data-t="tribe">Tribe</button><button data-t="discover">Discover</button><button data-t="profile">Me</button></nav>
+<main id="main"></main>
+<script src="/static/vendor/leaflet.js"></script>
+<script>
+const $ = s => document.querySelector(s), esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+async function api(path, body) {
+  const o = body === undefined ? {cache: "no-store"} : {method: "POST", headers: {"Content-Type": "application/json", "X-Requested-With": "switchback"}, body: JSON.stringify(body)};
+  const r = await fetch(path, o); const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.status); return j;
+}
+let META, ME, TAB = "rides";
+const flash = (el, msg, ok) => { el.innerHTML = `<p class="${ok ? "okc" : "err"}">${esc(msg)}</p>`; };
+const here = () => new Promise((res, rej) => navigator.geolocation ? navigator.geolocation.getCurrentPosition(p => res([+p.coords.longitude.toFixed(5), +p.coords.latitude.toFixed(5)]), rej) : rej(new Error("No location on this device")));
+
+async function boot() {
+  const st = await api("/api/state");
+  if (!st.user) return login(st);
+  META = await api("/api/rt/meta"); ME = await api("/api/rt/me");
+  $("#who").textContent = ME.display_name; $("#tabs").hidden = false;
+  const inv = new URLSearchParams(location.search).get("ride"); if (inv) return ride(+inv);
+  show(TAB);
+}
+function login(st) {
+  const tok = new URLSearchParams(location.search).get("invite");
+  $("#main").innerHTML = `<div class="card"><h3>${tok ? "Join your friend on RideTribe" : "Sign in"}</h3>
+    <label>Username</label><input id="u" autocomplete="username"><label>Password (12+ characters)</label><input id="pw" type="password" autocomplete="current-password">
+    <div class="row"><button class="p" id="go">${tok ? "Create account" : "Sign in"}</button>${!tok ? `<button id="su">Create account</button>` : ""}</div><div id="m"></div>
+    <p class="mut">${esc((st && st.settings && st.settings.server_name) || "")}</p></div>`;
+  const creds = () => ({username: $("#u").value.trim(), password: $("#pw").value});
+  $("#go").onclick = async () => { try { await api(tok ? "/api/accept" : "/api/login", tok ? {...creds(), token: tok} : creds()); location.search = ""; } catch (e) { flash($("#m"), e.message); } };
+  if ($("#su")) $("#su").onclick = async () => { try { await api("/api/rt/signup", creds()); location.reload(); } catch (e) { flash($("#m"), e.message); } };
+}
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => show(b.dataset.t));
+function show(t) { TAB = t; document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("p", b.dataset.t === t)); ({rides, tribe, discover, profile})[t](); }
+
+function riderCard(v, actions = "") {
+  const bikes = v.bikes.map(b => `<span class="pill">${esc(b.category)}${b.make_model ? " · " + esc(b.make_model) : ""}</span>`).join("");
+  const styles = v.styles.map(s => `<span class="pill">${esc(s)}</span>`).join("");
+  const dist = v.dist_min_km || v.dist_max_km ? `<span class="mut">${v.dist_min_km ?? "?"}–${v.dist_max_km ?? "?"} km</span>` : "";
+  return `<div class="card"><b>${esc(v.display_name)}</b> <span class="mut">@${esc(v.username)}</span> ${dist}<div>${styles}${bikes}</div>
+    ${v.home ? `<p class="mut">Shared home: ${esc(v.home.label)} (${v.home.point.join(", ")})</p>` : ""}<div class="row">${actions}</div></div>`;
+}
+
+async function profile() {
+  ME = await api("/api/rt/me"); const m = $("#main");
+  const chip = (list, sel, key) => list.map(x => `<button data-${key}="${x}" class="${sel.includes(x) ? "on" : ""}">${x}</button>`).join("");
+  m.innerHTML = `<div class="card"><h3>Your rider profile</h3>
+    <label>Display name</label><input id="dn" value="${esc(ME.display_name)}">
+    <label>Ride styles</label><div class="chips" id="st">${chip(META.styles, ME.styles, "s")}</div>
+    <div class="row"><div><label>Preferred min km</label><input id="dmin" type="number" value="${ME.dist_min_km ?? ""}"></div><div><label>max km</label><input id="dmax" type="number" value="${ME.dist_max_km ?? ""}"></div></div>
+    <label><input type="checkbox" id="disc" style="width:auto" ${ME.discoverable ? "checked" : ""}> Discoverable by other riders (name, styles, bike categories; never locations)</label>
+    <h4>Home (private unless you share it with a specific buddy)</h4>
+    <div class="row"><input id="hlon" placeholder="lon" value="${ME.home ? ME.home.point[0] : ""}"><input id="hlat" placeholder="lat" value="${ME.home ? ME.home.point[1] : ""}"><button id="hgeo">Use my location</button></div>
+    <div class="row"><button class="p" id="save">Save</button><button id="hclr">Clear home</button></div><div id="m"></div></div>
+    <div class="card"><h3>Your bikes</h3><p class="mut">Category is shown on your profile. Make/model stays private unless you share it with a buddy.</p>
+    ${ME.bikes.map(b => `<div class="row"><span>${esc(b.category)} ${b.make_model ? "· " + esc(b.make_model) : ""}</span><button data-del="${b.id}">Remove</button></div>`).join("")}
+    <div class="row"><select id="bc">${META.bike_categories.map(c => `<option>${c}</option>`).join("")}</select><input id="bm" placeholder="make / model (optional, private)"></div>
+    <button id="addb">Add bike</button></div>
+    <div class="card"><h3>Invite a friend</h3><p class="mut">One-time link; when they join you become buddies. Nothing is shared until you choose.</p><button id="inv">Create invite link</button><div id="il"></div></div>
+    <div class="card"><button id="out">Sign out</button></div>`;
+  m.querySelectorAll("[data-s]").forEach(b => b.onclick = () => b.classList.toggle("on"));
+  $("#hgeo").onclick = async () => { try { const [lo, la] = await here(); $("#hlon").value = lo; $("#hlat").value = la; } catch (e) { flash($("#m"), e.message); } };
+  $("#save").onclick = async () => { try {
+    const body = {display_name: $("#dn").value, styles: [...m.querySelectorAll("[data-s].on")].map(b => b.dataset.s), discoverable: $("#disc").checked,
+                  dist_min_km: $("#dmin").value ? +$("#dmin").value : null, dist_max_km: $("#dmax").value ? +$("#dmax").value : null};
+    if ($("#hlon").value && $("#hlat").value) body.home = {point: [+$("#hlon").value, +$("#hlat").value], label: "Home"};
+    await api("/api/rt/profile", body); flash($("#m"), "Saved", true); } catch (e) { flash($("#m"), e.message); } };
+  $("#hclr").onclick = async () => { await api("/api/rt/profile", {home: null}); profile(); };
+  $("#addb").onclick = async () => { try { await api("/api/rt/bikes", {category: $("#bc").value, make_model: $("#bm").value}); profile(); } catch (e) { alert(e.message); } };
+  m.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { await api("/api/rt/bikes/delete", {id: +b.dataset.del}); profile(); });
+  $("#inv").onclick = async () => { const t = await api("/api/rt/invite-link", {}); const url = `${location.origin}/static/ridetribe.html?invite=${t.token}`;
+    $("#il").innerHTML = `<input readonly value="${esc(url)}" onclick="this.select()"><p class="mut">Valid 7 days, single use.</p>`; };
+  $("#out").onclick = async () => { await api("/api/logout", {}); location.reload(); };
+}
+
+async function discover() {
+  const m = $("#main");
+  m.innerHTML = `<div class="card"><input id="q" placeholder="Search name or username"><div class="row"><select id="fs"><option value="">any style</option>${META.styles.map(s => `<option>${s}</option>`).join("")}</select>
+    <select id="fc"><option value="">any bike</option>${META.bike_categories.map(s => `<option>${s}</option>`).join("")}</select></div></div><div id="res"></div>`;
+  const run = async () => { const p = new URLSearchParams({q: $("#q").value, style: $("#fs").value, category: $("#fc").value});
+    const d = await api("/api/rt/discover?" + p); $("#res").innerHTML = d.riders.length ? d.riders.map(v => riderCard(v,
+      v.relationship === "none" ? `<button class="p" data-req="${v.id}">Add buddy</button>` : `<span class="mut">${v.relationship}</span>`)).join("") : `<p class="mut">No riders found.</p>`;
+    $("#res").querySelectorAll("[data-req]").forEach(b => b.onclick = async () => { await api("/api/rt/buddy/request", {id: +b.dataset.req}); run(); }); };
+  ["#q", "#fs", "#fc"].forEach(s => $(s).oninput = run); run();
+}
+
+async function tribe() {
+  const d = await api("/api/rt/buddies"); const m = $("#main");
+  const grants = ME.grants_given || [];
+  const has = (id, f) => grants.some(g => g.grantee === id && g.field === f);
+  m.innerHTML = `<h3>Your tribe</h3><p class="mut">Buddies see your profile basics. Your home and bike models are shared per person, only when you switch them on.</p>` +
+    (d.buddies.length ? d.buddies.map(v => riderCard(v, v.relationship === "pending" ? `<button class="p" data-acc="${v.id}">Accept</button><button data-rm="${v.id}">Decline</button>`
+      : v.relationship === "requested" ? `<span class="mut">request sent</span><button data-rm="${v.id}">Cancel</button>`
+      : `<button data-g="${v.id}:home" class="${has(v.id, "home") ? "on" : ""}">Share home</button><button data-g="${v.id}:bike_models" class="${has(v.id, "bike_models") ? "on" : ""}">Share bike models</button><button data-rm="${v.id}">Remove</button><button data-bl="${v.id}">Block</button>`)).join("")
+      : `<p class="mut">No buddies yet. Use Discover, or invite a friend from your profile.</p>`);
+  const act = (sel, fn) => m.querySelectorAll(sel).forEach(b => b.onclick = async () => { try { await fn(b); ME = await api("/api/rt/me"); tribe(); } catch (e) { alert(e.message); } });
+  act("[data-acc]", b => api("/api/rt/buddy/accept", {id: +b.dataset.acc}));
+  act("[data-rm]", b => api("/api/rt/buddy/remove", {id: +b.dataset.rm}));
+  act("[data-bl]", b => confirm("Block this rider? They will no longer see you.") && api("/api/rt/block", {id: +b.dataset.bl}));
+  act("[data-g]", b => { const [id, f] = b.dataset.g.split(":"); return api("/api/rt/grant", {id: +id, field: f, on: !b.classList.contains("on")}); });
+}
+
+async function rides() {
+  const d = await api("/api/rt/rides"); const m = $("#main");
+  m.innerHTML = `<div class="row"><h3>Rides</h3><button class="p" id="new" style="flex:0">New ride</button></div>` +
+    (d.rides.length ? d.rides.map(r => `<div class="card" data-r="${r.id}" style="cursor:pointer"><b>${esc(r.title)}</b> <span class="pill">${esc(r.ride_type)}</span>
+      <span class="mut">${esc(r.ride_date)}</span><div class="mut">${r.organizer === ME.id ? "You organize" : "Your RSVP: " + esc(r.rsvp)}</div></div>`).join("") : `<p class="mut">No rides yet.</p>`);
+  $("#new").onclick = newRide; m.querySelectorAll("[data-r]").forEach(c => c.onclick = () => ride(+c.dataset.r));
+}
+
+async function newRide() {
+  const m = $("#main"); const rt = META.ride_types;
+  m.innerHTML = `<div class="card"><h3>New group ride</h3><label>Title</label><input id="t" value="Sunday twisties">
+    <div class="row"><div><label>Type</label><select id="ty">${Object.entries(rt).map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`).join("")}</select></div><div><label>Date</label><input id="dt" type="date"></div></div>
+    <p class="mut" id="tn"></p><h4>Meetup (shared with invited riders)</h4>
+    <div class="row"><input id="mlab" value="Meetup" placeholder="label"><button id="mgeo">Use my location</button></div>
+    <div class="row"><input id="mlon" placeholder="lon"><input id="mlat" placeholder="lat"></div>
+    <div id="roadsbox"><h4>Roads</h4><div class="row"><button id="find">Find twisty roads near meetup</button><input id="rad" type="number" value="60" style="flex:0 0 5rem"></div><div id="roads"></div><p class="mut">${esc(META.coverage)}</p></div>
+    <h4>Destination (optional; otherwise the ride ends back at the meetup)</h4><div class="row"><input id="dlab" placeholder="label"><input id="dlon" placeholder="lon"><input id="dlat" placeholder="lat"></div>
+    <button class="p" id="mk">Create ride</button><div id="m"></div></div>`;
+  const upd = () => { const t = rt[$("#ty").value]; $("#roadsbox").hidden = !t.roads; $("#tn").textContent = t.note || ""; };
+  $("#ty").onchange = upd; upd();
+  $("#mgeo").onclick = async () => { try { const [lo, la] = await here(); $("#mlon").value = lo; $("#mlat").value = la; } catch (e) { flash($("#m"), e.message); } };
+  $("#find").onclick = async () => { try { const d = await api(`/api/rt/roads?lon=${$("#mlon").value}&lat=${$("#mlat").value}&max_km=${$("#rad").value}`);
+    $("#roads").innerHTML = d.roads.length ? d.roads.map(r => `<label style="display:block"><input type="checkbox" style="width:auto" value="${r.id}"> ${esc(r.name)} ${esc(r.ref)} · score ${r.score} · ${r.length_km} km · ${r.km_away} km away <span class="mut">${esc(r.where)}</span></label>`).join("")
+      : `<p class="mut">No ranked roads within that distance.</p>`; } catch (e) { flash($("#m"), e.message); } };
+  $("#mk").onclick = async () => { try {
+    const body = {title: $("#t").value, ride_type: $("#ty").value, date: $("#dt").value, meetup: {label: $("#mlab").value, point: [+$("#mlon").value, +$("#mlat").value]},
+                  roads: [...$("#roads").querySelectorAll("input:checked")].map(i => +i.value)};
+    if ($("#dlon").value && $("#dlat").value) body.destination = {label: $("#dlab").value || "Destination", point: [+$("#dlon").value, +$("#dlat").value]};
+    const r = await api("/api/rt/rides", body); ride(r.id); } catch (e) { flash($("#m"), e.message); } };
+}
+
+let MAP;
+async function ride(id) {
+  const m = $("#main"); m.innerHTML = `<p class="mut">Loading ride…</p>`;
+  let r; try { r = await api(`/api/rt/rides/${id}`); } catch (e) { m.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  const mine = r.attendees.find(a => a.id === ME.id); const org = r.organizer === ME.id;
+  const buddies = org ? (await api("/api/rt/buddies")).buddies.filter(b => b.relationship === "buddy" && !r.attendees.some(a => a.id === b.id)) : [];
+  m.innerHTML = `<div class="card"><h3>${esc(r.title)} <span class="pill">${esc(r.ride_type)}</span></h3><p class="mut">${esc(r.date)} · meet at ${esc(r.meetup.label)} · ${r.group_route.km ?? "?"} km group route
+    ${r.destination ? " · ends at " + esc(r.destination.label) : " · loop"}</p>${r.ride_type_note ? `<p class="mut">${esc(r.ride_type_note)}</p>` : ""}
+    <div id="map"></div><p class="mut">Orange: group route (everyone sees this). Green: your own approach and return, from your home; only you see these.</p>
+    ${r.my_legs.note ? `<p class="mut">${esc(r.my_legs.note)}</p>` : `<p class="mut">Your approach ${r.my_legs.approach.km} km, return ${r.my_legs.return.km} km.</p>`}
+    <div class="row"><a href="/api/rt/rides/${id}/gpx" download><button>Group GPX</button></a><a href="/api/rt/rides/${id}/gpx?personal=1" download><button class="p">My GPX (with my legs)</button></a></div></div>
+    <div class="card"><h4>Your RSVP</h4><div class="row">${["yes", "maybe", "no"].map(x => `<button data-rs="${x}" class="${mine && mine.rsvp === x ? "p" : ""}">${x}</button>`).join("")}</div></div>
+    <div class="card"><h4>Riders</h4>${r.attendees.map(a => `<div><b>${esc(a.display_name)}</b> <span class="pill">${esc(a.rsvp)}</span> ${a.bikes.map(b => `<span class="pill">${esc(b.category)}${b.make_model ? " · " + esc(b.make_model) : ""}</span>`).join("")}</div>`).join("")}
+    ${org ? (buddies.length ? `<h4>Invite buddies</h4>${buddies.map(b => `<button data-inv="${b.id}">${esc(b.display_name)}</button>`).join(" ")}` : `<p class="mut">All your buddies are invited, or you have none yet.</p>`) : ""}</div>
+    <p class="mut">Not yet in this slice: ${r.deferred.join(", ")}. ${esc(r.coverage)}</p><button id="back">Back</button>`;
+  m.querySelectorAll("[data-rs]").forEach(b => b.onclick = async () => { await api("/api/rt/rides/rsvp", {ride: id, rsvp: b.dataset.rs}); ride(id); });
+  m.querySelectorAll("[data-inv]").forEach(b => b.onclick = async () => { await api("/api/rt/rides/invite", {ride: id, id: +b.dataset.inv}); ride(id); });
+  $("#back").onclick = () => { history.replaceState(null, "", location.pathname); show("rides"); };
+  if (MAP) MAP.remove(); MAP = L.map("map"); L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom: 18, attribution: "© OpenStreetMap contributors"}).addTo(MAP);
+  const ll = pts => pts.map(p => [p[1], p[0]]); const g = L.polyline(ll(r.group_route.points), {color: "#ff8a3d", weight: 5}).addTo(MAP);
+  const b = g.getBounds();
+  if (r.my_legs.approach) { const a1 = L.polyline(ll(r.my_legs.approach.points), {color: "#4cc38a", weight: 4, dashArray: "6 6"}).addTo(MAP);
+    L.polyline(ll(r.my_legs.return.points), {color: "#4cc38a", weight: 3, dashArray: "2 8"}).addTo(MAP); b.extend(a1.getBounds()); }
+  L.circleMarker([r.meetup.point[1], r.meetup.point[0]], {radius: 8, color: "#111", fillColor: "#ff8a3d", fillOpacity: 1, weight: 3}).addTo(MAP).bindTooltip(esc(r.meetup.label));
+  MAP.fitBounds(b, {padding: [20, 20]});
+}
+boot().catch(e => { $("#main").innerHTML = `<p class="err">${esc(e.message)}</p>`; });
+</script></body></html>
