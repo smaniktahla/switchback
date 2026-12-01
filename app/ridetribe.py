@@ -1,6 +1,7 @@
 """RideTribe: group ride orchestration on top of Switchback accounts, roads and routing.
 
 Author: Claude (Claude Code on AI2). Spec: smaniktahla/design-specs issue #23 (Motorcycle Group Ride Orchestration / RideTribe).
+Contributors: Codex (shared equipment).
 
 Privacy model (enforced here, on every read and export, never only in the UI):
   * Profiles are public to signed-in users only if discoverable: display name, username, ride styles, distance range and
@@ -30,6 +31,8 @@ RIDE_TYPES = {   # honest capabilities: only twisties uses Switchback's ranked r
 }
 GRANT_FIELDS = ("home", "bike_models")
 RSVP = ("invited", "yes", "maybe", "no")
+ITEM_KINDS = ("inflator", "tire_repair", "first_aid", "tools", "jump_starter", "snacks", "water", "charging", "custom")
+CARRIER_STATES = ("offered", "assigned", "confirmed", "declined", "unavailable")
 COVERAGE = "Twisty-road discovery covers selected VA/MD/WV roads within about 110 miles of Washington, DC. Not nationwide."
 
 
@@ -69,6 +72,25 @@ class Tribe:
                 roads TEXT NOT NULL DEFAULT '[]', destination TEXT, created INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS rt_attendees(ride_id INTEGER NOT NULL, user_id INTEGER NOT NULL, rsvp TEXT NOT NULL, updated INTEGER NOT NULL,
                 PRIMARY KEY(ride_id, user_id));
+            CREATE TABLE IF NOT EXISTS rt_ride_items(id INTEGER PRIMARY KEY AUTOINCREMENT, ride_id INTEGER NOT NULL,
+                kind TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', qty_needed INTEGER NOT NULL DEFAULT 1,
+                critical INTEGER NOT NULL DEFAULT 0, compat TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS rt_ride_items_ride ON rt_ride_items(ride_id);
+            CREATE TABLE IF NOT EXISTS rt_item_carriers(item_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+                state TEXT NOT NULL, qty INTEGER NOT NULL DEFAULT 1, updated INTEGER NOT NULL, PRIMARY KEY(item_id, user_id));
+
+            CREATE TRIGGER IF NOT EXISTS rt_item_removed AFTER DELETE ON rt_ride_items BEGIN
+                DELETE FROM rt_item_carriers WHERE item_id=OLD.id;
+            END;
+            CREATE TRIGGER IF NOT EXISTS rt_attendee_left AFTER DELETE ON rt_attendees BEGIN
+                DELETE FROM rt_item_carriers WHERE user_id=OLD.user_id
+                    AND item_id IN (SELECT id FROM rt_ride_items WHERE ride_id=OLD.ride_id);
+            END;
+            CREATE TRIGGER IF NOT EXISTS rt_attendee_declined AFTER UPDATE OF rsvp ON rt_attendees
+            WHEN NEW.rsvp='no' BEGIN
+                DELETE FROM rt_item_carriers WHERE user_id=NEW.user_id
+                    AND item_id IN (SELECT id FROM rt_ride_items WHERE ride_id=NEW.ride_id);
+            END;
         """)
 
     # ---------------------------------------------------------------- relationships
@@ -309,13 +331,19 @@ class Tribe:
             route = {"points": pts, "parts": [{"kind": "connector", "label": "group route", "i0": 0, "i1": len(pts) - 1, "km": round(km, 2), "ext": False}], "km": round(km, 1)}
         return route
 
+    def _visible_attendees(self, viewer, rid):
+        return self.s.q("""SELECT a.user_id, a.rsvp, COALESCE(NULLIF(p.display_name, ''), u.username) AS display_name
+                           FROM rt_attendees a JOIN users u ON u.id=a.user_id
+                           LEFT JOIN rt_profiles p ON p.user_id=a.user_id
+                           WHERE a.ride_id=? AND u.disabled=0 AND (a.user_id=? OR NOT EXISTS (
+                               SELECT 1 FROM rt_blocks b WHERE (b.blocker=? AND b.blocked=a.user_id)
+                                   OR (b.blocked=? AND b.blocker=a.user_id)))
+                           ORDER BY a.user_id""", rid, viewer, viewer, viewer)
+
     def ride_view(self, viewer, rid, with_route=True):
         r = self._ride(viewer, rid)
         attendees = []
-        for a in self.s.q("SELECT user_id, rsvp FROM rt_attendees WHERE ride_id=? ORDER BY user_id", rid):
-            user = self.s.user(a["user_id"])
-            if not user or user["disabled"] or (a["user_id"] != viewer and self.blocked(viewer, a["user_id"])):
-                continue
+        for a in self._visible_attendees(viewer, rid):
             v = self.profile_view(viewer, a["user_id"]); v.pop("home", None)      # a ride never exposes anyone's home
             attendees.append({**{k: v[k] for k in ("id", "username", "display_name", "bikes")}, "rsvp": a["rsvp"]})
         out = {"id": r["id"], "title": r["title"], "ride_type": r["ride_type"], "ride_type_note": RIDE_TYPES[r["ride_type"]].get("note"),
@@ -327,6 +355,117 @@ class Tribe:
             out["group_route"] = self._group_route(r, u)
             out["my_legs"] = self.my_legs(viewer, r)
         return out
+
+    # ---------------------------------------------------------------- shared equipment
+    def _equipment_item(self, rid, item_id):
+        if not self.s.one("SELECT 1 FROM rt_ride_items WHERE ride_id=? AND id=?", rid, item_id):
+            raise ApiError(404, "No such equipment item.")
+
+    def _equipment_organizer(self, viewer, rid):
+        if self._ride(viewer, rid)["organizer"] != viewer:
+            raise ApiError(403, "Only the organizer manages the checklist.")
+
+    def add_item(self, viewer, rid, kind, label="", qty_needed=1, critical=False, compat=""):
+        with self.s.lock:
+            self._equipment_organizer(viewer, rid)
+            if kind not in ITEM_KINDS:
+                raise ApiError(400, "Unknown equipment kind.")
+            if not isinstance(label, str) or len(label) > 60:
+                raise ApiError(400, "Equipment labels must be at most 60 characters.")
+            label = label.strip()
+            if kind == "custom" and not label:
+                raise ApiError(400, "Custom equipment needs a label.")
+            if type(qty_needed) is not int or not 1 <= qty_needed <= 10:
+                raise ApiError(400, "Quantity needed must be a whole number from 1 to 10.")
+            if not isinstance(compat, str):
+                raise ApiError(400, "Compatibility must be text.")
+            if type(critical) is not bool and not (type(critical) is int and critical in (0, 1)):
+                raise ApiError(400, "Critical must be true or false.")
+            cur = self.s.x("""INSERT INTO rt_ride_items(ride_id, kind, label, qty_needed, critical, compat, created)
+                              VALUES(?,?,?,?,?,?,?)""", rid, kind, label, qty_needed, int(critical), compat.strip(), int(time.time()))
+            return {"id": cur.lastrowid}
+
+    def remove_item(self, viewer, rid, item_id):
+        with self.s.lock:
+            self._equipment_organizer(viewer, rid)
+            self._equipment_item(rid, item_id)
+            self.s.x("DELETE FROM rt_ride_items WHERE id=?", item_id)
+        return {"ok": True}
+
+    def _set_carrier(self, item_id, user_id, state, qty):
+        self.s.x("""INSERT INTO rt_item_carriers(item_id, user_id, state, qty, updated) VALUES(?,?,?,?,?)
+                    ON CONFLICT(item_id, user_id) DO UPDATE SET state=excluded.state,
+                        qty=excluded.qty, updated=excluded.updated""", item_id, user_id, state, qty, int(time.time()))
+        return {"ok": True}
+
+    def offer(self, viewer, rid, item_id, qty=1):
+        with self.s.lock:
+            self._ride(viewer, rid)
+            self._equipment_item(rid, item_id)
+            attendee = self.s.one("SELECT rsvp FROM rt_attendees WHERE ride_id=? AND user_id=?", rid, viewer)
+            if attendee["rsvp"] == "no":
+                raise ApiError(400, "Update your RSVP before offering equipment.")
+            if type(qty) is not int or not 1 <= qty <= 2**63 - 1:
+                raise ApiError(400, "Offer quantity must be a positive whole number.")
+            return self._set_carrier(item_id, viewer, "offered", qty)
+
+    def assign(self, viewer, rid, item_id, user_id):
+        with self.s.lock:
+            self._equipment_organizer(viewer, rid)
+            self._equipment_item(rid, item_id)
+            if type(user_id) is not int or not any(
+                a["user_id"] == user_id and a["rsvp"] != "no" for a in self._visible_attendees(viewer, rid)
+            ):
+                raise ApiError(404, "No eligible rider.")
+            return self._set_carrier(item_id, user_id, "assigned", 1)
+
+    def respond(self, viewer, rid, item_id, state):
+        with self.s.lock:
+            self._ride(viewer, rid)
+            self._equipment_item(rid, item_id)
+            if state not in CARRIER_STATES[2:]:
+                raise ApiError(400, "Response must be confirmed, declined or unavailable.")
+            cur = self.s.x("UPDATE rt_item_carriers SET state=?, updated=? WHERE item_id=? AND user_id=?",
+                           state, int(time.time()), item_id, viewer)
+            if not cur.rowcount:
+                raise ApiError(404, "You have no offer or assignment for this item.")
+        return {"ok": True}
+
+    def equipment_view(self, viewer, rid):
+        with self.s.lock:
+            self._ride(viewer, rid)
+            attendees = self._visible_attendees(viewer, rid)
+            items = self.s.q("SELECT id, kind, label, qty_needed, critical, compat FROM rt_ride_items WHERE ride_id=? ORDER BY id", rid)
+            rows = self.s.q("""SELECT c.* FROM rt_item_carriers c JOIN rt_ride_items i ON i.id=c.item_id
+                               WHERE i.ride_id=?""", rid)
+        carriers = {(c["item_id"], c["user_id"]): c for c in rows}
+        out = []
+        for row in items:
+            item = dict(row)
+            item["critical"] = bool(item["critical"])
+            item["carriers"] = []
+            item["my_state"] = None
+            covered = unconfirmed = 0
+            for a in attendees:
+                c = carriers.get((item["id"], a["user_id"]))
+                if not c:
+                    continue
+                state, qty = c["state"], c["qty"]
+                item["carriers"].append({"display_name": a["display_name"], "state": state, "qty": qty})
+                if a["user_id"] == viewer:
+                    item["my_state"] = state
+                if state == "confirmed" and a["rsvp"] == "yes":
+                    covered += qty
+                if state in ("offered", "assigned"):
+                    unconfirmed += qty
+            if covered < item["qty_needed"]:
+                status = "gap"
+            elif covered == item["qty_needed"]:
+                status = "ok"
+            else:
+                status = "backup" if item["critical"] else "redundant"
+            out.append(dict(item, covered_qty=covered, unconfirmed_qty=unconfirmed, status=status))
+        return {"items": out}
 
     def my_legs(self, viewer, r):
         """Approach and return legs from the VIEWER's own home only. Nobody else's home is ever read here."""
