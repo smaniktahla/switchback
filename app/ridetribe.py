@@ -290,6 +290,20 @@ class Tribe:
         self.s.x("UPDATE rt_attendees SET rsvp=?, updated=? WHERE ride_id=? AND user_id=?", answer, int(time.time()), rid, uid)
         return {"ok": True}
 
+    def catchup(self, uid, rid, point):
+        """A rider running late: driving distance/time from THEIR OWN current location to each of this ride's points, in
+        order (meetup, then stops, then destination if set). No tracking of anyone else, nothing stored: the point comes in
+        with this one request and the rider picks which stop to head for themselves. Never guesses where the group is now."""
+        r = self._ride(uid, rid)
+        from_pt = _pt(point, "Your location")
+        meetup = json.loads(r["meetup"]); stops = json.loads(r["stops"]); dest = json.loads(r["destination"]) if r["destination"] else None
+        targets = [meetup] + stops + ([dest] if dest else [])
+        options = []
+        for t in targets:
+            co, d, secs = self.gh_route(from_pt, t["point"], "car")
+            options.append({"label": t["label"], "point": t["point"], "km": round(d / 1000, 1), "minutes": round(secs / 60), "line": [c[:2] for c in co]})
+        return {"options": options}
+
     def my_rides(self, uid):
         rows = self.s.q("""SELECT r.id, r.title, r.ride_type, r.ride_date, r.organizer, a.rsvp FROM rt_rides r JOIN rt_attendees a ON a.ride_id=r.id
                            WHERE a.user_id=? ORDER BY r.ride_date, r.id""", uid)

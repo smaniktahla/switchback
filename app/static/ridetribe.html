@@ -246,6 +246,9 @@ async function ride(id) {
     ${r.my_legs.note ? `<p class="mut">${esc(r.my_legs.note)}</p>` : `<p class="mut">Your approach ${r.my_legs.approach.km} km, return ${r.my_legs.return.km} km.</p>`}
     <div class="row"><a href="/api/rt/rides/${id}/gpx" download><button>Group GPX</button></a><a href="/api/rt/rides/${id}/gpx?personal=1" download><button class="p">My GPX (with my legs)</button></a></div></div>
     <div class="card"><h4>Your RSVP</h4><div class="row">${["yes", "maybe", "no"].map(x => `<button data-rs="${x}" class="${mine && mine.rsvp === x ? "p" : ""}">${x}</button>`).join("")}</div></div>
+    <div class="card"><h4>Running late?</h4><p class="mut">Driving time from YOUR location to each stop, in order — nobody else's position is used or shared. Pick whichever you can still reach.</p>
+      <div class="row"><input id="clq" placeholder="Search your current location"><button id="clgo">Search</button><button id="clgeo">Use my location</button></div>
+      <div id="catchup"></div></div>
     <div class="card"><h4>Riders</h4>${r.attendees.map(a => `<div><b>${esc(a.display_name)}</b> <span class="pill">${esc(a.rsvp)}</span> ${a.bikes.map(b => `<span class="pill">${esc(b.category)}${b.make_model ? " · " + esc(b.make_model) : ""}</span>`).join("")}</div>`).join("")}
     ${org ? (buddies.length ? `<h4>Invite buddies</h4>${buddies.map(b => `<button data-inv="${b.id}">${esc(b.display_name)}</button>`).join(" ")}` : `<p class="mut">All your buddies are invited, or you have none yet.</p>`) : ""}</div>
     <p class="mut">Not yet in this slice: ${r.deferred.join(", ")}. ${esc(r.coverage)}</p><button id="back">Back</button>`;
@@ -259,6 +262,26 @@ async function ride(id) {
     L.polyline(ll(r.my_legs.return.points), {color: "#4cc38a", weight: 3, dashArray: "2 8"}).addTo(MAP); b.extend(a1.getBounds()); }
   L.circleMarker([r.meetup.point[1], r.meetup.point[0]], {radius: 8, color: "#111", fillColor: "#ff8a3d", fillOpacity: 1, weight: 3}).addTo(MAP).bindTooltip(esc(r.meetup.label));
   MAP.fitBounds(b, {padding: [20, 20]});
+
+  let catchupLine = null;
+  async function showCatchup(point) {
+    $("#catchup").innerHTML = `<p class="mut">Calculating…</p>`;
+    try {
+      const d = await api("/api/rt/rides/catchup", {ride: id, point});
+      $("#catchup").innerHTML = d.options.map((o, i) => `<div class="row" data-o="${i}"><b>${esc(o.label)}</b><span class="mut">${o.km} km · ~${o.minutes} min</span>
+        <button class="show" style="flex:0 0 auto">Show on map</button>
+        <a target="_blank" style="flex:0 0 auto" href="https://www.google.com/maps/dir/?api=1&destination=${o.point[1]},${o.point[0]}&travelmode=driving"><button style="flex:0 0 auto">Directions</button></a></div>`).join("");
+      $("#catchup").querySelectorAll("[data-o]").forEach(row => row.querySelector(".show").onclick = () => {
+        if (catchupLine) MAP.removeLayer(catchupLine);
+        const o = d.options[+row.dataset.o];
+        catchupLine = L.polyline(o.line.map(p => [p[1], p[0]]), {color: "#4cc38a", weight: 4, dashArray: "4 10"}).addTo(MAP);
+        MAP.fitBounds(catchupLine.getBounds(), {padding: [20, 20]});
+      });
+    } catch (e) { flash($("#catchup"), e.message); }
+  }
+  $("#clgeo").onclick = async () => { try { const [lo, la] = await here(); await showCatchup([lo, la]); } catch (e) { flash($("#catchup"), e.message); } };
+  $("#clgo").onclick = async () => { const g = await geocode($("#clq").value); if (!g) return flash($("#catchup"), "Not found."); await showCatchup(g.point); };
+  $("#clq").onkeydown = e => { if (e.key === "Enter") $("#clgo").click(); };
 }
 boot().catch(e => { $("#main").innerHTML = `<p class="err">${esc(e.message)}</p>`; });
 </script></body></html>
