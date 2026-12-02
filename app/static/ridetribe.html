@@ -20,6 +20,7 @@ label{color:var(--mut);font-size:.85rem}.row{display:flex;gap:.5rem;align-items:
 #equipment .gap{color:#ff9c9e}#equipment .ok,#equipment .backup{color:var(--ok)}
 #equipment input[type=checkbox]{width:auto}
 .place>input{flex:1 0 100%}
+.wppin{background:#fff;color:#111;border:2px solid #111;border-radius:50%;font-weight:700;text-align:center;line-height:18px}
 .startpin{background:#ff8a3d;color:#111;border:2px solid #111;border-radius:6px;font-weight:700;text-align:center;line-height:20px}
 #map{height:320px;border-radius:10px;margin:.5rem 0}.err{color:var(--bad)}.okc{color:var(--ok)}
 </style></head><body>
@@ -162,8 +163,8 @@ async function newRide() {
     <div class="row"><h4 style="flex:1">Waypoints</h4><button id="addwp" style="flex:0 0 auto">+ Add waypoint</button></div>
     <div id="wps"></div>
     <p class="mut">Click the map to drop the next waypoint, or search a row above. Drag a pin to fine-tune. Mark one waypoint "Finish here" to end there; otherwise the ride loops back to the meetup. Your progress is saved automatically as you go, even if you navigate away or reload.</p>
-    <div id="map"></div><p class="mut" id="routeinfo"></p>
-    <div id="roadsbox"><h4>Roads</h4><div class="row"><button id="find">Find twisty roads near meetup</button><input id="rad" type="number" value="60" style="flex:0 0 5rem"></div><div id="roads"></div><p class="mut">${esc(META.coverage)}</p></div>
+    <div id="map"></div><div class="row"><p class="mut" id="routeinfo"></p><button id="lastwp" style="flex:0 0 auto">Show last waypoint</button></div>
+    <div id="roadsbox"><h4>Roads</h4><label for="near">Search near</label><select id="near"></select><div class="row"><button id="find">Find twisty roads</button><input id="rad" type="number" value="60" aria-label="Search radius in km" style="flex:0 0 5rem"><span class="mut" style="flex:0">km</span></div><div id="roads"></div><p class="mut">${esc(META.coverage)}</p></div>
     <button class="p" id="mk">Create ride</button><div id="m"></div></div>`;
   const upd = () => { const t = rt[$("#ty").value]; $("#roadsbox").hidden = !t.roads; $("#tn").textContent = t.note || ""; };
   $("#ty").onchange = () => { upd(); saveDraft(); }; upd();
@@ -182,6 +183,16 @@ async function newRide() {
     const pts = orderedPoints().map(p => [p[1], p[0]]);
     if (pts.length > 1) MAP.fitBounds(pts, {padding: [40, 40], maxZoom: 15});
     else MAP.setView([point[1], point[0]], 15);
+  }
+
+  // Points the road search can centre on: the start and every placed waypoint. Follows the last waypoint until the rider picks one.
+  let nearPick = null;
+  const places = () => [meetup, ...wps].filter(p => p.point);
+  const placeName = p => p === meetup ? `Start: ${meetup.label}` : `${wps.indexOf(p) + 1}. ${p.label}`;
+  function refreshNear() {
+    const list = places(), sel = list.includes(nearPick) ? nearPick : list[list.length - 1];
+    $("#near").innerHTML = list.length ? list.map((p, i) => `<option value="${i}" ${p === sel ? "selected" : ""}>${esc(placeName(p))}</option>`).join("") : `<option value="">Set a start first</option>`;
+    $("#lastwp").hidden = !wps.some(w => w.point);
   }
 
   async function preview() {
@@ -203,10 +214,11 @@ async function newRide() {
     if (meetupMarker) meetupMarker.setLatLng([point[1], point[0]]);
     else { meetupMarker = L.marker([point[1], point[0]], {draggable: true, icon: L.divIcon({html: "Start", className: "startpin", iconSize: [48, 24], iconAnchor: [24, 12]})}).addTo(MAP).bindTooltip("Ride start / meetup");
       meetupMarker.on("dragend", () => { const p = meetupMarker.getLatLng(); setMeetup([p.lng, p.lat], meetup.label, true); }); }
-    if (!keepView) showPlace(point); preview(); saveDraft();
+    if (!keepView) showPlace(point); refreshNear(); preview(); saveDraft();
   }
 
   function renderWps() {
+    setTimeout(refreshNear);
     $("#wps").innerHTML = wps.map((w, i) => `<div class="row place" data-i="${i}">
       <input class="wq" placeholder="Search address or place" value="${w.label ? esc(w.label) : ""}">
       <button class="wgo" style="flex:0 0 auto">Search</button>
@@ -230,7 +242,7 @@ async function newRide() {
   function redrawWpMarkers() {
     wpMarkers.forEach(mk => MAP.removeLayer(mk)); wpMarkers = [];
     wps.forEach((w, i) => { if (!w.point) return;
-      const mk = L.marker([w.point[1], w.point[0]], {draggable: true, icon: L.divIcon({html: String(i + 1), className: "", iconSize: [22, 22], iconAnchor: [11, 11]})}).addTo(MAP).bindTooltip(esc(w.label || `Waypoint ${i + 1}`));
+      const mk = L.marker([w.point[1], w.point[0]], {draggable: true, icon: L.divIcon({html: String(i + 1), className: "wppin", iconSize: [22, 22], iconAnchor: [11, 11]})}).addTo(MAP).bindTooltip(esc(w.label || `Waypoint ${i + 1}`));
       mk.on("dragend", () => { const p = mk.getLatLng(); w.point = [p.lng, p.lat]; preview(); saveDraft(); });
       wpMarkers.push(mk); });
   }
@@ -249,10 +261,17 @@ async function newRide() {
   renderWps(); redrawWpMarkers();
   if (meetup.point) setMeetup(meetup.point, meetup.label); else preview();
 
-  $("#find").onclick = async () => { try { if (!meetup.point) return flash($("#m"), "Set a meetup point first.");
-    const d = await api(`/api/rt/roads?lon=${meetup.point[0]}&lat=${meetup.point[1]}&max_km=${$("#rad").value}`);
-    $("#roads").innerHTML = d.roads.length ? d.roads.map(r => `<label style="display:block"><input type="checkbox" style="width:auto" value="${r.id}"> ${esc(r.name)} ${esc(r.ref)} · score ${r.score} · ${r.length_km} km · ${r.km_away} km away <span class="mut">${esc(r.where)}</span></label>`).join("")
-      : `<p class="mut">No ranked roads within that distance.</p>`; } catch (e) { flash($("#m"), e.message); } };
+  $("#near").onchange = () => { nearPick = places()[+$("#near").value] || null; };
+  $("#lastwp").onclick = () => { const w = [...wps].reverse().find(w => w.point); if (!w) return;
+    MAP.setView([w.point[1], w.point[0]], 14); $("#map").scrollIntoView({block: "center", behavior: "smooth"}); };
+  $("#find").onclick = async () => { try { const at = places()[+$("#near").value]; if (!at) return flash($("#m"), "Set a start point first.");
+    const d = await api(`/api/rt/roads?lon=${at.point[0]}&lat=${at.point[1]}&max_km=${$("#rad").value}`);
+    // keep roads already ticked, so searching near a second waypoint doesn't drop them
+    const kept = [...$("#roads").querySelectorAll("input:checked")].map(i => i.parentElement);
+    const ids = new Set(kept.map(l => +l.querySelector("input").value));
+    $("#roads").innerHTML = `<p class="mut">Near ${esc(placeName(at))}</p>` + (d.roads.length ? d.roads.filter(r => !ids.has(r.id)).map(r => `<label style="display:block"><input type="checkbox" style="width:auto" value="${r.id}"> ${esc(r.name)} ${esc(r.ref)} · score ${r.score} · ${r.length_km} km · ${r.km_away} km away <span class="mut">${esc(r.where)}</span></label>`).join("")
+      : `<p class="mut">No ranked roads within that distance.</p>`);
+    $("#roads").prepend(...kept); } catch (e) { flash($("#m"), e.message); } };
   $("#mk").onclick = async () => { try {
     if (!meetup.point) return flash($("#m"), "Set a meetup point first.");
     const stops = wps.filter((w, i) => w.point && i !== destIdx).map(w => ({label: w.label, point: w.point}));
