@@ -1,5 +1,6 @@
 <!doctype html>
 <!-- RideTribe UI. Author: Claude (Claude Code on AI2). Mobile-first; all privacy rules are enforced by the server, not here. -->
+<!-- Shared equipment checklist contributed by Codex. -->
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>RideTribe</title><link rel="icon" href="/static/favicon.ico"><link rel="stylesheet" href="/static/vendor/leaflet.css">
 <style>
@@ -15,6 +16,9 @@ input,select{width:100%;padding:.55rem;border-radius:8px;border:1px solid #333b4
 label{color:var(--mut);font-size:.85rem}.row{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}.row>*{flex:1}
 .chips button{flex:0 0 auto;margin:.15rem;padding:.35rem .6rem;font-size:.85rem}.mut{color:var(--mut);font-size:.85rem}
 .pill{display:inline-block;background:#2a313a;border-radius:99px;padding:.1rem .5rem;margin:.1rem;font-size:.8rem}
+#equipment article{border-top:1px solid #333b45;padding:.7rem 0}
+#equipment .gap{color:#ff9c9e}#equipment .ok,#equipment .backup{color:var(--ok)}
+#equipment input[type=checkbox]{width:auto}
 #map{height:320px;border-radius:10px;margin:.5rem 0}.err{color:var(--bad)}.okc{color:var(--ok)}
 </style></head><body>
 <header><b>RideTribe</b><small class="mut">on Switchback</small><span id="who"></span></header>
@@ -23,8 +27,8 @@ label{color:var(--mut);font-size:.85rem}.row{display:flex;gap:.5rem;align-items:
 <script src="/static/vendor/leaflet.js"></script>
 <script>
 const $ = s => document.querySelector(s), esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-async function api(path, body) {
-  const o = body === undefined ? {cache: "no-store"} : {method: "POST", headers: {"Content-Type": "application/json", "X-Requested-With": "switchback"}, body: JSON.stringify(body)};
+async function api(path, body, method = body === undefined ? "GET" : "POST") {
+  const o = method === "GET" ? {cache: "no-store"} : {method, headers: {"Content-Type": "application/json", "X-Requested-With": "switchback"}, body: JSON.stringify(body)};
   const r = await fetch(path, o); const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || r.status); return j;
 }
@@ -249,6 +253,84 @@ async function newRide() {
     const r = await api("/api/rt/rides", body); clearDraft(); ride(r.id); } catch (e) { flash($("#m"), e.message); } };
 }
 
+const equipmentNames = {
+  inflator: "Inflator", tire_repair: "Tire repair", first_aid: "First aid", tools: "Tools",
+  jump_starter: "Jump starter", snacks: "Snacks", water: "Water", charging: "Charging", custom: "Custom"
+};
+
+async function equipment(section, ride, mine, organizer) {
+  const path = `/api/rt/rides/${ride.id}/equipment`;
+  try {
+    const {items} = await api(path);
+    const riders = ride.attendees.filter(a => a.rsvp !== "no");
+    section.innerHTML = `<h4>Shared equipment</h4>
+      <p class="mut">This checklist is a recommendation. Actual availability may differ. Each rider is responsible for their personal essentials.</p>
+      <p class="err" role="status" data-equipment-error></p>
+      ${items.length ? items.map(item => `<article data-item="${item.id}">
+        <b>${esc(item.label || equipmentNames[item.kind])}</b> <span class="pill ${esc(item.status)}">${esc(item.status)}</span>
+        ${item.critical ? '<span class="pill">critical</span>' : ""}
+        <div>${item.covered_qty} / ${item.qty_needed} covered${item.unconfirmed_qty ? ` · ${item.unconfirmed_qty} unconfirmed` : ""}</div>
+        ${item.compat ? `<div class="mut">${esc(item.compat)}</div>` : ""}
+        ${item.carriers.length ? `<ul>${item.carriers.map(c => `<li>${esc(c.display_name)} · ${esc(c.state)} · ${c.qty}</li>`).join("")}</ul>` : ""}
+        ${mine && mine.rsvp !== "no" ? `<form data-action="offer" class="row">
+          <label>Offer quantity <input name="qty" type="number" min="1" step="1" value="1" required></label>
+          <button>Offer</button></form>
+          ${item.my_state ? `<div class="row">${Object.entries({confirmed: "Confirm", declined: "Decline", unavailable: "Unavailable"})
+            .map(([state, label]) => `<button data-response="${state}">${label}</button>`).join("")}</div>` : ""}` : ""}
+        ${organizer ? `<form data-action="assign" class="row">
+          <label>Rider <select name="user_id" required><option value="">Choose a rider</option>
+          ${riders.map(a => `<option value="${a.id}">${esc(a.display_name)} (@${esc(a.username)})</option>`).join("")}</select></label>
+          <button>Assign</button></form><button data-remove>Remove item</button>` : ""}
+      </article>`).join("") : '<p class="mut">No equipment has been added.</p>'}
+      ${organizer ? `<form data-add>
+        <label>Kind <select name="kind">${META.item_kinds.map(kind => `<option value="${esc(kind)}">${esc(equipmentNames[kind])}</option>`).join("")}</select></label>
+        <label>Label (required for custom items) <input name="label" maxlength="60"></label>
+        <label>Quantity needed <input name="qty_needed" type="number" min="1" max="10" value="1" required></label>
+        <label>Compatibility notes <input name="compat"></label>
+        <label><input name="critical" type="checkbox"> Critical item</label>
+        <button class="p">Add item</button>
+      </form>` : ""}`;
+  } catch (e) {
+    section.innerHTML = `<h4>Shared equipment</h4><p class="err">${esc(e.message)}</p>`;
+    return;
+  }
+
+  async function update(control, url, body, method) {
+    const error = section.querySelector("[data-equipment-error]");
+    error.textContent = "";
+    control.disabled = true;
+    try {
+      await api(path + url, body, method);
+      await equipment(section, ride, mine, organizer);
+    } catch (e) {
+      error.textContent = e.message;
+      control.disabled = false;
+    }
+  }
+
+  const add = section.querySelector("[data-add]");
+  if (add) add.onsubmit = e => {
+    e.preventDefault();
+    const fields = Object.fromEntries(new FormData(add));
+    update(add.querySelector("button"), "/items", {...fields, qty_needed: +fields.qty_needed, critical: !!fields.critical});
+  };
+  section.querySelectorAll("[data-item]").forEach(article => {
+    const url = `/items/${article.dataset.item}`;
+    article.querySelectorAll("form[data-action]").forEach(form => {
+      form.onsubmit = e => {
+        e.preventDefault();
+        const [field, value] = new FormData(form).entries().next().value;
+        update(form.querySelector("button"), `${url}/${form.dataset.action}`, {[field]: +value});
+      };
+    });
+    article.querySelectorAll("[data-response]").forEach(button => {
+      button.onclick = () => update(button, `${url}/respond`, {state: button.dataset.response});
+    });
+    const remove = article.querySelector("[data-remove]");
+    if (remove) remove.onclick = () => update(remove, url, undefined, "DELETE");
+  });
+}
+
 let MAP;
 async function ride(id) {
   const m = $("#main"); m.innerHTML = `<p class="mut">Loading ride…</p>`;
@@ -266,7 +348,9 @@ async function ride(id) {
       <div id="catchup"></div></div>
     <div class="card"><h4>Riders</h4>${r.attendees.map(a => `<div><b>${esc(a.display_name)}</b> <span class="pill">${esc(a.rsvp)}</span> ${a.bikes.map(b => `<span class="pill">${esc(b.category)}${b.make_model ? " · " + esc(b.make_model) : ""}</span>`).join("")}</div>`).join("")}
     ${org ? (buddies.length ? `<h4>Invite buddies</h4>${buddies.map(b => `<button data-inv="${b.id}">${esc(b.display_name)}</button>`).join(" ")}` : `<p class="mut">All your buddies are invited, or you have none yet.</p>`) : ""}</div>
+    <section class="card" id="equipment"><p class="mut">Loading shared equipment…</p></section>
     <p class="mut">Not yet in this slice: ${r.deferred.join(", ")}. ${esc(r.coverage)}</p><button id="back">Back</button>`;
+  equipment($("#equipment"), r, mine, org);
   m.querySelectorAll("[data-rs]").forEach(b => b.onclick = async () => { await api("/api/rt/rides/rsvp", {ride: id, rsvp: b.dataset.rs}); ride(id); });
   m.querySelectorAll("[data-inv]").forEach(b => b.onclick = async () => { await api("/api/rt/rides/invite", {ride: id, id: +b.dataset.inv}); ride(id); });
   $("#back").onclick = () => { history.replaceState(null, "", location.pathname); show("rides"); };

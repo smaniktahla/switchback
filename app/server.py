@@ -18,7 +18,15 @@ from xml.sax.saxutils import escape
 HERE = Path(__file__).resolve().parent
 GH = os.environ.get("SWITCHBACK_GH", "http://localhost:8989")
 PORT = int(os.environ.get("SWITCHBACK_PORT", "8940"))
-DATA = json.load(open(HERE / "data" / "candidates.json"))
+CANDIDATES_PATH = Path(os.environ.get("SWITCHBACK_CANDIDATES", HERE / "data" / "candidates.json"))
+try:
+    with CANDIDATES_PATH.open() as candidates_file:
+        DATA = json.load(candidates_file)
+except FileNotFoundError:
+    raise SystemExit(
+        f"Switchback candidates file not found: {CANDIDATES_PATH}. "
+        "Set SWITCHBACK_CANDIDATES to an existing candidates JSON file."
+    ) from None
 sys.path.insert(0, str(HERE.parent / "src"))
 from store import ROAD_ID_BASE, ApiError, Store, check_password            # noqa: E402
 
@@ -303,7 +311,7 @@ class H(SimpleHTTPRequestHandler):
                     self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b); return
                 try:
                     return ok_json(self, rt_get(self, path, qs))
-                except (ValueError, KeyError, TypeError, IndexError):
+                except (ValueError, KeyError, TypeError, IndexError, OverflowError):
                     raise ApiError(400, "Bad request.")
             if path.startswith("/api/reset/"):
                 r = STORE.peek_token(path.rsplit("/", 1)[1], "reset")
@@ -316,8 +324,25 @@ class H(SimpleHTTPRequestHandler):
             return self.send_error(404)
         return super().do_GET()
 
+    def do_DELETE(self):
+        parts = self.path.split("/")
+        if (not RIDETRIBE or len(parts) != 8 or parts[:4] != ["", "api", "rt", "rides"]
+                or parts[5:7] != ["equipment", "items"]):
+            return self.send_error(404)
+        try:
+            if self.headers.get("X-Requested-With") != "switchback":
+                raise ApiError(403, "Bad request origin.")
+            u = self.need()
+            return ok_json(self, RT.remove_item(u["id"], int(parts[4]), int(parts[7])))
+        except (ValueError, OverflowError):
+            return ok_json(self, {"error": "Bad request."}, 400)
+        except ApiError as e:
+            return ok_json(self, {"error": e.msg}, e.status)
+
     def do_POST(self):
         try:
+            if self.path.startswith("/api/rt/") and not RIDETRIBE:
+                raise ApiError(404, "Not found.")
             if self.headers.get("X-Requested-With") != "switchback":      # cross-site forms cannot set this header
                 raise ApiError(403, "Bad request origin.")
             n = int(self.headers.get("Content-Length", 0))
@@ -354,8 +379,6 @@ class H(SimpleHTTPRequestHandler):
                 t = STORE.peek_token(req.get("token"), "reset")
                 STORE.set_password(t["user_id"], req.get("password", "")); STORE.use_token(req["token"])
                 return ok_json(self, {"ok": True}, cookie=self.cookie(STORE.new_session(t["user_id"])))
-            if p.startswith("/api/rt/") and not RIDETRIBE:
-                raise ApiError(404, "Not found.")
             if p == "/api/rt/signup":
                 if not (AUTH_ON and OPEN_SIGNUP):
                     raise ApiError(403, "Sign-up is by invitation on this server.")
@@ -429,6 +452,7 @@ if RIDETRIBE:
                lambda uid=None: DATA["candidates"] + (STORE.roads_for(uid) if uid else []))
 
 
+# Shared equipment routes contributed by Codex.
 def rt_get(h, path, qs):
     u = h.need()
     parts = path.split("/")[3:]                                         # /api/rt/<...>
@@ -444,11 +468,14 @@ def rt_get(h, path, qs):
         return {"rides": RT.my_rides(u["id"])}
     if len(parts) == 2 and parts[0] == "rides":
         return RT.ride_view(u["id"], int(parts[1]))
+    if len(parts) == 3 and parts[0] == "rides" and parts[2] == "equipment":
+        return RT.equipment_view(u["id"], int(parts[1]))
     if parts == ["roads"]:
         return RT.suggest_roads([qs.get("lon"), qs.get("lat")], qs.get("max_km", 60))
     if parts == ["meta"]:
-        from ridetribe import BIKE_CATEGORIES, COVERAGE, RIDE_TYPES, STYLES
-        return {"styles": STYLES, "bike_categories": BIKE_CATEGORIES, "ride_types": RIDE_TYPES, "coverage": COVERAGE, "open_signup": OPEN_SIGNUP}
+        from ridetribe import BIKE_CATEGORIES, COVERAGE, ITEM_KINDS, RIDE_TYPES, STYLES
+        return {"styles": STYLES, "bike_categories": BIKE_CATEGORIES, "ride_types": RIDE_TYPES,
+                "coverage": COVERAGE, "open_signup": OPEN_SIGNUP, "item_kinds": ITEM_KINDS}
     raise ApiError(404, "Not found.")
 
 
@@ -484,6 +511,20 @@ def rt_post(h, p, req, u):
         return RT.rsvp(me, int(req["ride"]), req.get("rsvp"))
     if p == "/api/rt/rides/catchup":
         return RT.catchup(me, int(req["ride"]), req.get("point"))
+    parts = p.split("/")[3:]
+    if len(parts) >= 4 and parts[0] == "rides" and parts[2:4] == ["equipment", "items"]:
+        rid = int(parts[1])
+        if len(parts) == 4:
+            return RT.add_item(me, rid, req.get("kind"), req.get("label", ""), req.get("qty_needed", 1),
+                               req.get("critical", False), req.get("compat", ""))
+        if len(parts) == 6:
+            item_id, action = int(parts[4]), parts[5]
+            if action == "offer":
+                return RT.offer(me, rid, item_id, req.get("qty", 1))
+            if action == "assign":
+                return RT.assign(me, rid, item_id, req.get("user_id"))
+            if action == "respond":
+                return RT.respond(me, rid, item_id, req.get("state"))
     raise ApiError(404, "Not found.")
 
 
