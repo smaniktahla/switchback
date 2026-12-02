@@ -19,6 +19,8 @@ label{color:var(--mut);font-size:.85rem}.row{display:flex;gap:.5rem;align-items:
 #equipment article{border-top:1px solid #333b45;padding:.7rem 0}
 #equipment .gap{color:#ff9c9e}#equipment .ok,#equipment .backup{color:var(--ok)}
 #equipment input[type=checkbox]{width:auto}
+.place>input{flex:1 0 100%}
+.startpin{background:#ff8a3d;color:#111;border:2px solid #111;border-radius:6px;font-weight:700;text-align:center;line-height:20px}
 #map{height:320px;border-radius:10px;margin:.5rem 0}.err{color:var(--bad)}.okc{color:var(--ok)}
 </style></head><body>
 <header><b>RideTribe</b><small class="mut">on Switchback</small><span id="who"></span></header>
@@ -126,7 +128,7 @@ async function tribe() {
 
 async function rides() {
   const d = await api("/api/rt/rides"); const m = $("#main");
-  m.innerHTML = `<div class="row"><h3>Rides</h3><button class="p" id="new" style="flex:0">New ride</button></div>` +
+  m.innerHTML = `<div class="row"><button class="p" id="new" style="flex:0 0 auto">New ride</button><h3>Rides</h3></div>` +
     (d.rides.length ? d.rides.map(r => `<div class="card" data-r="${r.id}" style="cursor:pointer"><b>${esc(r.title)}</b> <span class="pill">${esc(r.ride_type)}</span>
       <span class="mut">${esc(r.ride_date)}</span><div class="mut">${r.organizer === ME.id ? "You organize" : "Your RSVP: " + esc(r.rsvp)}</div></div>`).join("") : `<p class="mut">No rides yet.</p>`);
   $("#new").onclick = newRide; m.querySelectorAll("[data-r]").forEach(c => c.onclick = () => ride(+c.dataset.r));
@@ -154,9 +156,9 @@ async function newRide() {
     <label>Title</label><input id="t" value="${draft ? esc(draft.t) : "Sunday twisties"}">
     <div class="row"><div><label>Type</label><select id="ty">${Object.entries(rt).map(([k, v]) => `<option value="${k}" ${draft && draft.ty === k ? "selected" : ""}>${esc(v.label)}</option>`).join("")}</select></div><div><label>Date</label><input id="dt" type="date" value="${draft ? esc(draft.dt) : ""}"></div></div>
     <p class="mut" id="tn"></p>
-    <h4>Meetup (shared with invited riders)</h4>
-    <div class="row"><input id="mq" placeholder="Search address or place"><button id="mgo">Search</button><button id="mgeo">Use my location</button></div>
-    <p class="mut" id="mlbl">Not set yet — search, use your location, or click the map.</p>
+    <h4>Ride start / meetup (shared with invited riders)</h4>
+    <div class="row place"><input id="mq" placeholder="Search address or place"><button id="mgo">Search</button><button id="mgeo">Use my location</button></div>
+    <p class="mut" id="mlbl">Not set yet — search, use your location, or click the map. That spot becomes the ride start.</p>
     <div class="row"><h4 style="flex:1">Waypoints</h4><button id="addwp" style="flex:0 0 auto">+ Add waypoint</button></div>
     <div id="wps"></div>
     <p class="mut">Click the map to drop the next waypoint, or search a row above. Drag a pin to fine-tune. Mark one waypoint "Finish here" to end there; otherwise the ride loops back to the meetup. Your progress is saved automatically as you go, even if you navigate away or reload.</p>
@@ -176,6 +178,12 @@ async function newRide() {
   let meetupMarker = null, line = null;
   const orderedPoints = () => [meetup.point, ...wps.map(w => w.point)].filter(Boolean);
 
+  function showPlace(point) {
+    const pts = orderedPoints().map(p => [p[1], p[0]]);
+    if (pts.length > 1) MAP.fitBounds(pts, {padding: [40, 40], maxZoom: 15});
+    else MAP.setView([point[1], point[0]], 15);
+  }
+
   async function preview() {
     const pts = orderedPoints();
     if (line) { MAP.removeLayer(line); line = null; }
@@ -188,17 +196,18 @@ async function newRide() {
     } catch (e) { if (mine === previewReq) $("#routeinfo").textContent = "Route preview unavailable: " + e.message; }
   }
 
-  function setMeetup(point, label) {
+  function setMeetup(point, label, keepView) {
     meetup.point = point; meetup.label = label || meetup.label;
-    $("#mlbl").textContent = `Meetup: ${meetup.label} (${point[1].toFixed(4)}, ${point[0].toFixed(4)})`;
+    $("#mlbl").textContent = `✓ Ride starts here: ${meetup.label} (${point[1].toFixed(4)}, ${point[0].toFixed(4)})`;
+    $("#mlbl").className = "okc";
     if (meetupMarker) meetupMarker.setLatLng([point[1], point[0]]);
-    else { meetupMarker = L.marker([point[1], point[0]], {draggable: true}).addTo(MAP).bindTooltip("Meetup");
-      meetupMarker.on("dragend", () => { const p = meetupMarker.getLatLng(); setMeetup([p.lng, p.lat], meetup.label); }); }
-    MAP.setView([point[1], point[0]], 10); preview(); saveDraft();
+    else { meetupMarker = L.marker([point[1], point[0]], {draggable: true, icon: L.divIcon({html: "Start", className: "startpin", iconSize: [48, 24], iconAnchor: [24, 12]})}).addTo(MAP).bindTooltip("Ride start / meetup");
+      meetupMarker.on("dragend", () => { const p = meetupMarker.getLatLng(); setMeetup([p.lng, p.lat], meetup.label, true); }); }
+    if (!keepView) showPlace(point); preview(); saveDraft();
   }
 
   function renderWps() {
-    $("#wps").innerHTML = wps.map((w, i) => `<div class="row" data-i="${i}">
+    $("#wps").innerHTML = wps.map((w, i) => `<div class="row place" data-i="${i}">
       <input class="wq" placeholder="Search address or place" value="${w.label ? esc(w.label) : ""}">
       <button class="wgo" style="flex:0 0 auto">Search</button>
       <button class="wup" style="flex:0 0 auto" ${i === 0 ? "disabled" : ""}>↑</button>
@@ -208,7 +217,7 @@ async function newRide() {
     $("#wps").querySelectorAll("[data-i]").forEach(row => {
       const i = +row.dataset.i, w = wps[i];
       row.querySelector(".wgo").onclick = async () => { const g = await geocode(row.querySelector(".wq").value); if (!g) return flash($("#m"), "Not found; click the map instead.");
-        w.point = g.point; w.label = g.label; renderWps(); redrawWpMarkers(); MAP.setView([g.point[1], g.point[0]], 11); preview(); saveDraft(); };
+        w.point = g.point; w.label = g.label; renderWps(); redrawWpMarkers(); showPlace(g.point); preview(); saveDraft(); };
       row.querySelector(".wq").onkeydown = e => { if (e.key === "Enter") row.querySelector(".wgo").click(); };
       row.querySelector(".wup").onclick = () => { if (i > 0) { [wps[i - 1], wps[i]] = [wps[i], wps[i - 1]]; if (destIdx === i) destIdx = i - 1; else if (destIdx === i - 1) destIdx = i; renderWps(); redrawWpMarkers(); preview(); saveDraft(); } };
       row.querySelector(".wdn").onclick = () => { if (i < wps.length - 1) { [wps[i], wps[i + 1]] = [wps[i + 1], wps[i]]; if (destIdx === i) destIdx = i + 1; else if (destIdx === i + 1) destIdx = i; renderWps(); redrawWpMarkers(); preview(); saveDraft(); } };
@@ -234,7 +243,7 @@ async function newRide() {
   MAP.on("click", e => {
     const empty = wps.find(w => !w.point);
     if (empty) { empty.point = [e.latlng.lng, e.latlng.lat]; renderWps(); redrawWpMarkers(); preview(); saveDraft(); }
-    else if (!meetup.point) setMeetup([e.latlng.lng, e.latlng.lat], "dropped pin");
+    else if (!meetup.point) setMeetup([e.latlng.lng, e.latlng.lat], "dropped pin", true);
     else addWaypoint([e.latlng.lng, e.latlng.lat], `Waypoint ${wps.length + 1}`);
   });
   renderWps(); redrawWpMarkers();
