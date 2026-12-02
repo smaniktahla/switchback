@@ -1,6 +1,7 @@
 """With RIDETRIBE_ENABLED unset, a Switchback server behaves exactly as before: no RideTribe routes, page or tables.
 
 Author: Claude (Claude Code on AI2).
+Contributors: Codex (disabled equipment routes).
 """
 import importlib.util
 import os
@@ -29,6 +30,11 @@ def test_ridetribe_off_by_default():
         assert a.get("/api/rt/me")[0] == 404 and a.get("/api/rt/discover")[0] == 404 and a.get("/static/ridetribe.html")[0] == 404
         assert Client(port).post("/api/rt/signup", {"username": "x", "password": "correct horse battery"})[0] == 404
         assert a.post("/api/rt/profile", {"display_name": "x"})[0] == 404
+        equipment = "/api/rt/rides/1/equipment"
+        assert a.get(equipment)[0] == 404
+        for path in ("/items", "/items/1/offer", "/items/1/assign", "/items/1/respond"):
+            assert a.post(equipment + path)[0] == 404
+        assert a.call("DELETE", equipment + "/items/1")[0] == 404
         assert not m.STORE.q("SELECT name FROM sqlite_master WHERE name LIKE 'rt_%'")
         st, inv = a.post("/api/invite", {"role": "rider", "note": "buddy:1"})       # admin invites still work, buddy note ignored
         assert Client(port).post("/api/accept", {"token": inv["token"], "username": "newbie", "password": "correct horse battery"})[0] == 200
