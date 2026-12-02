@@ -482,6 +482,8 @@ def rt_post(h, p, req, u):
         return RT.invite(me, int(req["ride"]), int(req["id"]))
     if p == "/api/rt/rides/rsvp":
         return RT.rsvp(me, int(req["ride"]), req.get("rsvp"))
+    if p == "/api/rt/rides/catchup":
+        return RT.catchup(me, int(req["ride"]), req.get("point"))
     raise ApiError(404, "Not found.")
 
 

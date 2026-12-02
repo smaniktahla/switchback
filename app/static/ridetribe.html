@@ -128,27 +128,125 @@ async function rides() {
   $("#new").onclick = newRide; m.querySelectorAll("[data-r]").forEach(c => c.onclick = () => ride(+c.dataset.r));
 }
 
+async function geocode(q) {
+  const r = await fetch("https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=us&q=" + encodeURIComponent(q));
+  const j = await r.json(); if (!j.length) return null;
+  return {point: [+j[0].lon, +j[0].lat], label: j[0].display_name.split(",").slice(0, 2).join(",")};
+}
+
+const DRAFT_KEY = "ridetribe_draft_newride_v1";
+function loadDraft() { try { return JSON.parse(localStorage.getItem(DRAFT_KEY) || "null"); } catch (e) { return null; } }
+function clearDraft() { try { localStorage.removeItem(DRAFT_KEY); } catch (e) {} }
+
 async function newRide() {
   const m = $("#main"); const rt = META.ride_types;
-  m.innerHTML = `<div class="card"><h3>New group ride</h3><label>Title</label><input id="t" value="Sunday twisties">
-    <div class="row"><div><label>Type</label><select id="ty">${Object.entries(rt).map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`).join("")}</select></div><div><label>Date</label><input id="dt" type="date"></div></div>
-    <p class="mut" id="tn"></p><h4>Meetup (shared with invited riders)</h4>
-    <div class="row"><input id="mlab" value="Meetup" placeholder="label"><button id="mgeo">Use my location</button></div>
-    <div class="row"><input id="mlon" placeholder="lon"><input id="mlat" placeholder="lat"></div>
+  const draft = loadDraft();
+  const meetup = {label: "Meetup", point: null};
+  const wps = [];                                       // ordered waypoints; one of these may be flagged as the destination
+  let destIdx = null, previewReq = 0;
+  if (draft) { Object.assign(meetup, draft.meetup); wps.push(...draft.wps); destIdx = draft.destIdx; }
+  m.innerHTML = `<div class="card"><h3>New group ride</h3>
+    ${draft ? `<p class="mut">Restored your unsaved draft from ${new Date(draft.saved).toLocaleString()}. <button id="discard" style="flex:0 0 auto">Discard draft, start over</button></p>` : ""}
+    <label>Title</label><input id="t" value="${draft ? esc(draft.t) : "Sunday twisties"}">
+    <div class="row"><div><label>Type</label><select id="ty">${Object.entries(rt).map(([k, v]) => `<option value="${k}" ${draft && draft.ty === k ? "selected" : ""}>${esc(v.label)}</option>`).join("")}</select></div><div><label>Date</label><input id="dt" type="date" value="${draft ? esc(draft.dt) : ""}"></div></div>
+    <p class="mut" id="tn"></p>
+    <h4>Meetup (shared with invited riders)</h4>
+    <div class="row"><input id="mq" placeholder="Search address or place"><button id="mgo">Search</button><button id="mgeo">Use my location</button></div>
+    <p class="mut" id="mlbl">Not set yet — search, use your location, or click the map.</p>
+    <div class="row"><h4 style="flex:1">Waypoints</h4><button id="addwp" style="flex:0 0 auto">+ Add waypoint</button></div>
+    <div id="wps"></div>
+    <p class="mut">Click the map to drop the next waypoint, or search a row above. Drag a pin to fine-tune. Mark one waypoint "Finish here" to end there; otherwise the ride loops back to the meetup. Your progress is saved automatically as you go, even if you navigate away or reload.</p>
+    <div id="map"></div><p class="mut" id="routeinfo"></p>
     <div id="roadsbox"><h4>Roads</h4><div class="row"><button id="find">Find twisty roads near meetup</button><input id="rad" type="number" value="60" style="flex:0 0 5rem"></div><div id="roads"></div><p class="mut">${esc(META.coverage)}</p></div>
-    <h4>Destination (optional; otherwise the ride ends back at the meetup)</h4><div class="row"><input id="dlab" placeholder="label"><input id="dlon" placeholder="lon"><input id="dlat" placeholder="lat"></div>
     <button class="p" id="mk">Create ride</button><div id="m"></div></div>`;
   const upd = () => { const t = rt[$("#ty").value]; $("#roadsbox").hidden = !t.roads; $("#tn").textContent = t.note || ""; };
-  $("#ty").onchange = upd; upd();
-  $("#mgeo").onclick = async () => { try { const [lo, la] = await here(); $("#mlon").value = lo; $("#mlat").value = la; } catch (e) { flash($("#m"), e.message); } };
-  $("#find").onclick = async () => { try { const d = await api(`/api/rt/roads?lon=${$("#mlon").value}&lat=${$("#mlat").value}&max_km=${$("#rad").value}`);
+  $("#ty").onchange = () => { upd(); saveDraft(); }; upd();
+  if (draft) $("#discard").onclick = () => { clearDraft(); newRide(); };
+  function saveDraft() {
+    try { localStorage.setItem(DRAFT_KEY, JSON.stringify({t: $("#t").value, ty: $("#ty").value, dt: $("#dt").value, meetup, wps, destIdx, saved: Date.now()})); } catch (e) {}
+  }
+  $("#t").oninput = saveDraft; $("#dt").oninput = saveDraft;
+
+  if (MAP) MAP.remove(); MAP = L.map("map").setView([38.9, -77.3], 8);
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom: 18, attribution: "© OpenStreetMap contributors"}).addTo(MAP);
+  let meetupMarker = null, line = null;
+  const orderedPoints = () => [meetup.point, ...wps.map(w => w.point)].filter(Boolean);
+
+  async function preview() {
+    const pts = orderedPoints();
+    if (line) { MAP.removeLayer(line); line = null; }
+    $("#routeinfo").textContent = "";
+    if (pts.length < 2) return;
+    const mine = ++previewReq;
+    try { const d = await api("/api/custom/preview", {points: pts}); if (mine !== previewReq) return;
+      line = L.polyline(d.line.map(p => [p[1], p[0]]), {color: "#ff8a3d", weight: 5}).addTo(MAP);
+      $("#routeinfo").textContent = `Route preview: ${d.km} km`;
+    } catch (e) { if (mine === previewReq) $("#routeinfo").textContent = "Route preview unavailable: " + e.message; }
+  }
+
+  function setMeetup(point, label) {
+    meetup.point = point; meetup.label = label || meetup.label;
+    $("#mlbl").textContent = `Meetup: ${meetup.label} (${point[1].toFixed(4)}, ${point[0].toFixed(4)})`;
+    if (meetupMarker) meetupMarker.setLatLng([point[1], point[0]]);
+    else { meetupMarker = L.marker([point[1], point[0]], {draggable: true}).addTo(MAP).bindTooltip("Meetup");
+      meetupMarker.on("dragend", () => { const p = meetupMarker.getLatLng(); setMeetup([p.lng, p.lat], meetup.label); }); }
+    MAP.setView([point[1], point[0]], 10); preview(); saveDraft();
+  }
+
+  function renderWps() {
+    $("#wps").innerHTML = wps.map((w, i) => `<div class="row" data-i="${i}">
+      <input class="wq" placeholder="Search address or place" value="${w.label ? esc(w.label) : ""}">
+      <button class="wgo" style="flex:0 0 auto">Search</button>
+      <button class="wup" style="flex:0 0 auto" ${i === 0 ? "disabled" : ""}>↑</button>
+      <button class="wdn" style="flex:0 0 auto" ${i === wps.length - 1 ? "disabled" : ""}>↓</button>
+      <button class="wdest ${destIdx === i ? "on" : ""}" style="flex:0 0 auto">Finish here</button>
+      <button class="wrm" style="flex:0 0 auto">×</button></div>`).join("");
+    $("#wps").querySelectorAll("[data-i]").forEach(row => {
+      const i = +row.dataset.i, w = wps[i];
+      row.querySelector(".wgo").onclick = async () => { const g = await geocode(row.querySelector(".wq").value); if (!g) return flash($("#m"), "Not found; click the map instead.");
+        w.point = g.point; w.label = g.label; renderWps(); redrawWpMarkers(); MAP.setView([g.point[1], g.point[0]], 11); preview(); saveDraft(); };
+      row.querySelector(".wq").onkeydown = e => { if (e.key === "Enter") row.querySelector(".wgo").click(); };
+      row.querySelector(".wup").onclick = () => { if (i > 0) { [wps[i - 1], wps[i]] = [wps[i], wps[i - 1]]; if (destIdx === i) destIdx = i - 1; else if (destIdx === i - 1) destIdx = i; renderWps(); redrawWpMarkers(); preview(); saveDraft(); } };
+      row.querySelector(".wdn").onclick = () => { if (i < wps.length - 1) { [wps[i], wps[i + 1]] = [wps[i + 1], wps[i]]; if (destIdx === i) destIdx = i + 1; else if (destIdx === i + 1) destIdx = i; renderWps(); redrawWpMarkers(); preview(); saveDraft(); } };
+      row.querySelector(".wdest").onclick = () => { destIdx = destIdx === i ? null : i; renderWps(); saveDraft(); };
+      row.querySelector(".wrm").onclick = () => { if (!confirm(`Remove "${w.label || "this waypoint"}" from the ride?`)) return;
+        wps.splice(i, 1); if (destIdx === i) destIdx = null; else if (destIdx !== null && destIdx > i) destIdx--; renderWps(); redrawWpMarkers(); preview(); saveDraft(); };
+    });
+  }
+  let wpMarkers = [];
+  function redrawWpMarkers() {
+    wpMarkers.forEach(mk => MAP.removeLayer(mk)); wpMarkers = [];
+    wps.forEach((w, i) => { if (!w.point) return;
+      const mk = L.marker([w.point[1], w.point[0]], {draggable: true, icon: L.divIcon({html: String(i + 1), className: "", iconSize: [22, 22], iconAnchor: [11, 11]})}).addTo(MAP).bindTooltip(esc(w.label || `Waypoint ${i + 1}`));
+      mk.on("dragend", () => { const p = mk.getLatLng(); w.point = [p.lng, p.lat]; preview(); saveDraft(); });
+      wpMarkers.push(mk); });
+  }
+  function addWaypoint(point, label) { wps.push({point: point || null, label: label || `Waypoint ${wps.length + 1}`}); renderWps(); redrawWpMarkers(); if (point) preview(); saveDraft(); }
+
+  $("#addwp").onclick = () => addWaypoint(null, "");
+  $("#mgo").onclick = async () => { const g = await geocode($("#mq").value); if (!g) return flash($("#m"), "Not found; click the map instead."); setMeetup(g.point, g.label); };
+  $("#mq").onkeydown = e => { if (e.key === "Enter") $("#mgo").click(); };
+  $("#mgeo").onclick = async () => { try { const [lo, la] = await here(); setMeetup([lo, la], "my location"); } catch (e) { flash($("#m"), e.message); } };
+  MAP.on("click", e => {
+    const empty = wps.find(w => !w.point);
+    if (empty) { empty.point = [e.latlng.lng, e.latlng.lat]; renderWps(); redrawWpMarkers(); preview(); saveDraft(); }
+    else if (!meetup.point) setMeetup([e.latlng.lng, e.latlng.lat], "dropped pin");
+    else addWaypoint([e.latlng.lng, e.latlng.lat], `Waypoint ${wps.length + 1}`);
+  });
+  renderWps(); redrawWpMarkers();
+  if (meetup.point) setMeetup(meetup.point, meetup.label); else preview();
+
+  $("#find").onclick = async () => { try { if (!meetup.point) return flash($("#m"), "Set a meetup point first.");
+    const d = await api(`/api/rt/roads?lon=${meetup.point[0]}&lat=${meetup.point[1]}&max_km=${$("#rad").value}`);
     $("#roads").innerHTML = d.roads.length ? d.roads.map(r => `<label style="display:block"><input type="checkbox" style="width:auto" value="${r.id}"> ${esc(r.name)} ${esc(r.ref)} · score ${r.score} · ${r.length_km} km · ${r.km_away} km away <span class="mut">${esc(r.where)}</span></label>`).join("")
       : `<p class="mut">No ranked roads within that distance.</p>`; } catch (e) { flash($("#m"), e.message); } };
   $("#mk").onclick = async () => { try {
-    const body = {title: $("#t").value, ride_type: $("#ty").value, date: $("#dt").value, meetup: {label: $("#mlab").value, point: [+$("#mlon").value, +$("#mlat").value]},
+    if (!meetup.point) return flash($("#m"), "Set a meetup point first.");
+    const stops = wps.filter((w, i) => w.point && i !== destIdx).map(w => ({label: w.label, point: w.point}));
+    const body = {title: $("#t").value, ride_type: $("#ty").value, date: $("#dt").value, meetup: {label: meetup.label, point: meetup.point}, stops,
                   roads: [...$("#roads").querySelectorAll("input:checked")].map(i => +i.value)};
-    if ($("#dlon").value && $("#dlat").value) body.destination = {label: $("#dlab").value || "Destination", point: [+$("#dlon").value, +$("#dlat").value]};
-    const r = await api("/api/rt/rides", body); ride(r.id); } catch (e) { flash($("#m"), e.message); } };
+    if (destIdx !== null && wps[destIdx].point) body.destination = {label: wps[destIdx].label || "Destination", point: wps[destIdx].point};
+    const r = await api("/api/rt/rides", body); clearDraft(); ride(r.id); } catch (e) { flash($("#m"), e.message); } };
 }
 
 let MAP;
@@ -163,6 +261,9 @@ async function ride(id) {
     ${r.my_legs.note ? `<p class="mut">${esc(r.my_legs.note)}</p>` : `<p class="mut">Your approach ${r.my_legs.approach.km} km, return ${r.my_legs.return.km} km.</p>`}
     <div class="row"><a href="/api/rt/rides/${id}/gpx" download><button>Group GPX</button></a><a href="/api/rt/rides/${id}/gpx?personal=1" download><button class="p">My GPX (with my legs)</button></a></div></div>
     <div class="card"><h4>Your RSVP</h4><div class="row">${["yes", "maybe", "no"].map(x => `<button data-rs="${x}" class="${mine && mine.rsvp === x ? "p" : ""}">${x}</button>`).join("")}</div></div>
+    <div class="card"><h4>Running late?</h4><p class="mut">Driving time from YOUR location to each stop, in order — nobody else's position is used or shared. Pick whichever you can still reach.</p>
+      <div class="row"><input id="clq" placeholder="Search your current location"><button id="clgo">Search</button><button id="clgeo">Use my location</button></div>
+      <div id="catchup"></div></div>
     <div class="card"><h4>Riders</h4>${r.attendees.map(a => `<div><b>${esc(a.display_name)}</b> <span class="pill">${esc(a.rsvp)}</span> ${a.bikes.map(b => `<span class="pill">${esc(b.category)}${b.make_model ? " · " + esc(b.make_model) : ""}</span>`).join("")}</div>`).join("")}
     ${org ? (buddies.length ? `<h4>Invite buddies</h4>${buddies.map(b => `<button data-inv="${b.id}">${esc(b.display_name)}</button>`).join(" ")}` : `<p class="mut">All your buddies are invited, or you have none yet.</p>`) : ""}</div>
     <p class="mut">Not yet in this slice: ${r.deferred.join(", ")}. ${esc(r.coverage)}</p><button id="back">Back</button>`;
@@ -176,6 +277,26 @@ async function ride(id) {
     L.polyline(ll(r.my_legs.return.points), {color: "#4cc38a", weight: 3, dashArray: "2 8"}).addTo(MAP); b.extend(a1.getBounds()); }
   L.circleMarker([r.meetup.point[1], r.meetup.point[0]], {radius: 8, color: "#111", fillColor: "#ff8a3d", fillOpacity: 1, weight: 3}).addTo(MAP).bindTooltip(esc(r.meetup.label));
   MAP.fitBounds(b, {padding: [20, 20]});
+
+  let catchupLine = null;
+  async function showCatchup(point) {
+    $("#catchup").innerHTML = `<p class="mut">Calculating…</p>`;
+    try {
+      const d = await api("/api/rt/rides/catchup", {ride: id, point});
+      $("#catchup").innerHTML = d.options.map((o, i) => `<div class="row" data-o="${i}"><b>${esc(o.label)}</b><span class="mut">${o.km} km · ~${o.minutes} min</span>
+        <button class="show" style="flex:0 0 auto">Show on map</button>
+        <a target="_blank" style="flex:0 0 auto" href="https://www.google.com/maps/dir/?api=1&destination=${o.point[1]},${o.point[0]}&travelmode=driving"><button style="flex:0 0 auto">Directions</button></a></div>`).join("");
+      $("#catchup").querySelectorAll("[data-o]").forEach(row => row.querySelector(".show").onclick = () => {
+        if (catchupLine) MAP.removeLayer(catchupLine);
+        const o = d.options[+row.dataset.o];
+        catchupLine = L.polyline(o.line.map(p => [p[1], p[0]]), {color: "#4cc38a", weight: 4, dashArray: "4 10"}).addTo(MAP);
+        MAP.fitBounds(catchupLine.getBounds(), {padding: [20, 20]});
+      });
+    } catch (e) { flash($("#catchup"), e.message); }
+  }
+  $("#clgeo").onclick = async () => { try { const [lo, la] = await here(); await showCatchup([lo, la]); } catch (e) { flash($("#catchup"), e.message); } };
+  $("#clgo").onclick = async () => { const g = await geocode($("#clq").value); if (!g) return flash($("#catchup"), "Not found."); await showCatchup(g.point); };
+  $("#clq").onkeydown = e => { if (e.key === "Enter") $("#clgo").click(); };
 }
 boot().catch(e => { $("#main").innerHTML = `<p class="err">${esc(e.message)}</p>`; });
 </script></body></html>
