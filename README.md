@@ -55,7 +55,7 @@ The application is designed for self-hosting, without requiring a commercial mot
 
 ### Plan a ride on your phone
 
-On screens up to 900 px wide, use the bottom **Map**, **Roads**, and **My ride** tabs. Tap a road on the map to see its score and length and add it to your ride. **Find a road for me** and **Next** open the same road card on the map. On phones, **Use my location** requires HTTPS. ([#2](https://github.com/smaniktahla/switchback/pull/2))
+On screens up to 900 px wide, use the bottom **Map**, **Roads**, and **My ride** tabs. Tap a road on the map to see its score and length and add it to your ride. **Find a road for me** and **Next** open the same road card on the map. **Find a road for me** can use your location; on phones this requires HTTPS. ([#2](https://github.com/smaniktahla/switchback/pull/2))
 
 ## Screenshots
 
