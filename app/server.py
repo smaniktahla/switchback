@@ -516,6 +516,10 @@ def rt_post(h, p, req, u):
         t, exp = STORE.create_token("invite", me, role="rider", note=f"buddy:{me}"); return {"token": t, "expires": exp}
     if p == "/api/rt/rides":
         return RT.create_ride(me, req)
+    if p == "/api/rt/rides/update":
+        return RT.update_ride(me, int(req["ride"]), req)
+    if p == "/api/rt/rides/delete":
+        RT.delete_ride(me, int(req["ride"]), req.get("confirm_title")); return {"ok": True}
     if p == "/api/rt/rides/invite":
         return RT.invite(me, int(req["ride"]), int(req["id"]))
     if p == "/api/rt/rides/rsvp":

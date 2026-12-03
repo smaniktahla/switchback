@@ -325,29 +325,76 @@ class Tribe:
         out.sort(key=lambda x: -(x["score"] or 0))
         return {"roads": out[:limit], "coverage": COVERAGE}
 
-    def create_ride(self, uid, req):
-        rtype = req.get("ride_type", "twisties")
+    def _validate_ride_fields(self, uid, req, existing=None):
+        """Shared by create and update. With `existing` (the current rt_rides row), a field missing from `req`
+        keeps its current value; a field present as null clears it (where that is valid, e.g. destination)."""
+        has = lambda k: k in req
+        get = lambda k, d: req[k] if has(k) else d
+        rtype = get("ride_type", existing["ride_type"] if existing else "twisties")
         if rtype not in RIDE_TYPES:
             raise ApiError(400, f"Ride type must be one of {list(RIDE_TYPES)}.")
-        title = str(req.get("title", "")).strip()[:80] or "Group ride"
-        meetup = {"point": _pt((req.get("meetup") or {}).get("point"), "Meetup"), "label": str((req.get("meetup") or {}).get("label", "Meetup"))[:60]}
-        stops = [{"point": _pt(s.get("point"), "Stop"), "label": str(s.get("label", "Stop"))[:60]} for s in (req.get("stops") or [])][:10]
-        dest = req.get("destination")
-        dest = {"point": _pt(dest.get("point"), "Destination"), "label": str(dest.get("label", "Destination"))[:60]} if dest else None
-        roads = [int(x) for x in (req.get("roads") or [])][:12]
+        title = str(get("title", existing["title"] if existing else "")).strip()[:80] or "Group ride"
+        meetup_in = get("meetup", json.loads(existing["meetup"]) if existing else None)
+        if not meetup_in:
+            raise ApiError(400, "Meetup is required.")
+        meetup = {"point": _pt(meetup_in.get("point"), "Meetup"), "label": str(meetup_in.get("label", "Meetup"))[:60]}
+        stops_in = get("stops", json.loads(existing["stops"]) if existing else [])
+        stops = [{"point": _pt(s.get("point"), "Stop"), "label": str(s.get("label", "Stop"))[:60]} for s in (stops_in or [])][:10]
+        dest_in = get("destination", json.loads(existing["destination"]) if existing and existing["destination"] else None)
+        dest = {"point": _pt(dest_in.get("point"), "Destination"), "label": str(dest_in.get("label", "Destination"))[:60]} if dest_in else None
+        roads = [int(x) for x in (get("roads", json.loads(existing["roads"]) if existing else []) or [])][:12]
         if roads and not RIDE_TYPES[rtype]["roads"]:
             raise ApiError(400, f"{RIDE_TYPES[rtype]['label']} rides do not use chosen roads.")
         ids = {c["id"] for c in self.cands(uid)}
         if any(r not in ids for r in roads):
             raise ApiError(400, "Unknown road.")
-        depart_at = _parse_depart_at(req.get("depart_at"))
+        depart_at = _parse_depart_at(get("depart_at", existing["depart_at"] if existing else None))
+        ride_date = str(get("date", existing["ride_date"] if existing else ""))[:20]
+        return {"title": title, "ride_type": rtype, "ride_date": ride_date, "meetup": meetup, "stops": stops,
+                "destination": dest, "roads": roads, "depart_at": depart_at}
+
+    def create_ride(self, uid, req):
+        f = self._validate_ride_fields(uid, req)
         with self.s.lock:
             cur = self.s.x("""INSERT INTO rt_rides(organizer, title, ride_type, ride_date, meetup, stops, roads, destination, created, depart_at)
                               VALUES(?,?,?,?,?,?,?,?,?,?)""",
-                           uid, title, rtype, str(req.get("date", ""))[:20], json.dumps(meetup), json.dumps(stops), json.dumps(roads),
-                           json.dumps(dest) if dest else None, int(time.time()), _iso(depart_at) if depart_at is not None else None)
+                           uid, f["title"], f["ride_type"], f["ride_date"], json.dumps(f["meetup"]), json.dumps(f["stops"]), json.dumps(f["roads"]),
+                           json.dumps(f["destination"]) if f["destination"] else None, int(time.time()),
+                           _iso(f["depart_at"]) if f["depart_at"] is not None else None)
             self.s.x("INSERT INTO rt_attendees(ride_id, user_id, rsvp, updated) VALUES(?,?,?,?)", cur.lastrowid, uid, "yes", int(time.time()))
         return {"id": cur.lastrowid}
+
+    def _organizer_ride(self, viewer, rid):
+        r = self._ride(viewer, rid)
+        if r["organizer"] != viewer:
+            raise ApiError(403, "Only the organizer can do this.")
+        return r
+
+    def update_ride(self, viewer, rid, req):
+        """Full itinerary edit: title, type, date, departure time, meetup, waypoints, destination, roads.
+        Attendees and their RSVPs are untouched; this MVP sends no notification of what changed."""
+        with self.s.lock:
+            r = self._organizer_ride(viewer, rid)
+            f = self._validate_ride_fields(viewer, req, existing=r)
+            self.s.x("""UPDATE rt_rides SET title=?, ride_type=?, ride_date=?, meetup=?, stops=?, roads=?, destination=?, depart_at=? WHERE id=?""",
+                     f["title"], f["ride_type"], f["ride_date"], json.dumps(f["meetup"]), json.dumps(f["stops"]), json.dumps(f["roads"]),
+                     json.dumps(f["destination"]) if f["destination"] else None,
+                     _iso(f["depart_at"]) if f["depart_at"] is not None else None, rid)
+        return self.ride_view(viewer, rid)
+
+    def delete_ride(self, viewer, rid, confirm_title=None):
+        """Organizer only. Once anyone besides the organizer is on the attendee list (any RSVP state, including a
+        decline), deleting requires typing the ride's exact title back, so an accidental tap can't silently cancel
+        a ride other riders are already counting on. There is no notification of the deletion in this MVP."""
+        with self.s.lock:
+            r = self._organizer_ride(viewer, rid)
+            others = self.s.one("SELECT COUNT(*) c FROM rt_attendees WHERE ride_id=? AND user_id<>?", rid, viewer)["c"]
+            if others and (not confirm_title or confirm_title.strip() != r["title"]):
+                raise ApiError(400, "Other riders are invited to this ride. Type the exact ride title to confirm deleting it.")
+            self.s.x("DELETE FROM rt_ride_items WHERE ride_id=?", rid)   # trigger cascades rt_item_carriers
+            self.s.x("DELETE FROM rt_attendees WHERE ride_id=?", rid)
+            self.s.x("DELETE FROM rt_rides WHERE id=?", rid)
+        return {"ok": True}
 
     def invite(self, uid, rid, invitee):
         r = self._ride(uid, rid)
@@ -421,9 +468,12 @@ class Tribe:
         deferred = ["fuel stops"]
         if depart_at_epoch is None:
             deferred.append("timed-route weather (set a departure time on the ride to enable)")
+        roads = json.loads(r["roads"])
+        by_id = {c["id"]: c for c in self.cands(r["organizer"])}   # roads were validated against the ORGANIZER's candidates at save time
+        road_details = [{"id": rid_, "name": by_id[rid_]["name"], "ref": by_id[rid_].get("ref", "")} for rid_ in roads if rid_ in by_id]
         out = {"id": r["id"], "title": r["title"], "ride_type": r["ride_type"], "ride_type_note": RIDE_TYPES[r["ride_type"]].get("note"),
                "date": r["ride_date"], "depart_at": r["depart_at"], "organizer": r["organizer"], "meetup": json.loads(r["meetup"]), "stops": json.loads(r["stops"]),
-               "roads": json.loads(r["roads"]), "destination": json.loads(r["destination"]) if r["destination"] else None,
+               "roads": roads, "road_details": road_details, "destination": json.loads(r["destination"]) if r["destination"] else None,
                "attendees": attendees, "coverage": COVERAGE, "deferred": deferred}
         if with_route:
             u = self.s.user(r["organizer"])
