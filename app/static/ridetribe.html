@@ -20,6 +20,7 @@ label{color:var(--mut);font-size:.85rem}.row{display:flex;gap:.5rem;align-items:
 #equipment .gap{color:#ff9c9e}#equipment .ok,#equipment .backup{color:var(--ok)}
 #equipment input[type=checkbox]{width:auto}
 .place>input{flex:1 0 100%}
+.wppin{background:#fff;color:#111;border:2px solid #111;border-radius:50%;font-weight:700;text-align:center;line-height:18px}
 .startpin{background:#ff8a3d;color:#111;border:2px solid #111;border-radius:6px;font-weight:700;text-align:center;line-height:20px}
 #map{height:320px;border-radius:10px;margin:.5rem 0}.err{color:var(--bad)}.okc{color:var(--ok)}
 </style></head><body>
@@ -35,12 +36,19 @@ async function api(path, body, method = body === undefined ? "GET" : "POST") {
   if (!r.ok) throw new Error(j.error || r.status); return j;
 }
 let META, ME, TAB = "rides";
+// Distance units are an account preference shared with Switchback (miles unless the rider picks km). The server stays in km.
+let PREFS = {};
+const MI = 0.621371, miles = () => PREFS.units !== "km", UL = () => miles() ? "mi" : "km";
+const toU = km => miles() ? km * MI : +km, fromU = v => miles() ? v / MI : +v;
+const dist = km => km == null ? "?" : `${Math.round(toU(km) * 10) / 10} ${UL()}`;
+const coverage = text => miles() ? text : String(text).replace("110 miles", "180 km");
 const flash = (el, msg, ok) => { el.innerHTML = `<p class="${ok ? "okc" : "err"}">${esc(msg)}</p>`; };
 const here = () => new Promise((res, rej) => navigator.geolocation ? navigator.geolocation.getCurrentPosition(p => res([+p.coords.longitude.toFixed(5), +p.coords.latitude.toFixed(5)]), rej) : rej(new Error("No location on this device")));
 
 async function boot() {
   const st = await api("/api/state");
   if (!st.user) return login(st);
+  PREFS = st.user.prefs || {};
   META = await api("/api/rt/meta"); ME = await api("/api/rt/me");
   $("#who").textContent = ME.display_name; $("#tabs").hidden = false;
   const inv = new URLSearchParams(location.search).get("ride"); if (inv) return ride(+inv);
@@ -62,18 +70,23 @@ function show(t) { TAB = t; document.querySelectorAll("#tabs button").forEach(b 
 function riderCard(v, actions = "") {
   const bikes = v.bikes.map(b => `<span class="pill">${esc(b.category)}${b.make_model ? " · " + esc(b.make_model) : ""}</span>`).join("");
   const styles = v.styles.map(s => `<span class="pill">${esc(s)}</span>`).join("");
-  const dist = v.dist_min_km || v.dist_max_km ? `<span class="mut">${v.dist_min_km ?? "?"}–${v.dist_max_km ?? "?"} km</span>` : "";
-  return `<div class="card"><b>${esc(v.display_name)}</b> <span class="mut">@${esc(v.username)}</span> ${dist}<div>${styles}${bikes}</div>
+  const w = km => km == null ? "?" : Math.round(toU(km));
+  const range = v.dist_min_km || v.dist_max_km ? `<span class="mut">${w(v.dist_min_km)}–${w(v.dist_max_km)} ${UL()}</span>` : "";
+  return `<div class="card"><b>${esc(v.display_name)}</b> <span class="mut">@${esc(v.username)}</span> ${range}<div>${styles}${bikes}</div>
     ${v.home ? `<p class="mut">Shared home: ${esc(v.home.label)} (${v.home.point.join(", ")})</p>` : ""}<div class="row">${actions}</div></div>`;
 }
 
 async function profile() {
   ME = await api("/api/rt/me"); const m = $("#main");
   const chip = (list, sel, key) => list.map(x => `<button data-${key}="${x}" class="${sel.includes(x) ? "on" : ""}">${x}</button>`).join("");
-  m.innerHTML = `<div class="card"><h3>Your rider profile</h3>
+  const shown = km => km == null ? "" : Math.round(toU(km));
+  // an untouched field keeps its stored km, so switching units and saving never drifts the value
+  const stored = (sel, km) => !$(sel).value ? null : +$(sel).value === shown(km) ? km : Math.round(fromU(+$(sel).value));
+  m.innerHTML = `<div class="card"><h3>Settings</h3><label for="units">Distance units</label><select id="units"><option value="mi" ${miles() ? "selected" : ""}>Miles</option><option value="km" ${miles() ? "" : "selected"}>Kilometers</option></select><p class="mut">Saved to your account; Switchback uses it too.</p><div id="um"></div></div>
+    <div class="card"><h3>Your rider profile</h3>
     <label>Display name</label><input id="dn" value="${esc(ME.display_name)}">
     <label>Ride styles</label><div class="chips" id="st">${chip(META.styles, ME.styles, "s")}</div>
-    <div class="row"><div><label>Preferred min km</label><input id="dmin" type="number" value="${ME.dist_min_km ?? ""}"></div><div><label>max km</label><input id="dmax" type="number" value="${ME.dist_max_km ?? ""}"></div></div>
+    <div class="row"><div><label>Preferred min ${UL()}</label><input id="dmin" type="number" value="${shown(ME.dist_min_km)}"></div><div><label>max ${UL()}</label><input id="dmax" type="number" value="${shown(ME.dist_max_km)}"></div></div>
     <label><input type="checkbox" id="disc" style="width:auto" ${ME.discoverable ? "checked" : ""}> Discoverable by other riders (name, styles, bike categories; never locations)</label>
     <h4>Home (private unless you share it with a specific buddy)</h4>
     <div class="row"><input id="hlon" placeholder="lon" value="${ME.home ? ME.home.point[0] : ""}"><input id="hlat" placeholder="lat" value="${ME.home ? ME.home.point[1] : ""}"><button id="hgeo">Use my location</button></div>
@@ -84,11 +97,14 @@ async function profile() {
     <button id="addb">Add bike</button></div>
     <div class="card"><h3>Invite a friend</h3><p class="mut">One-time link; when they join you become buddies. Nothing is shared until you choose.</p><button id="inv">Create invite link</button><div id="il"></div></div>
     <div class="card"><button id="out">Sign out</button></div>`;
+  $("#units").onchange = async () => { try {
+    const st = await api("/api/state"), prefs = {...(st.user.prefs || {}), units: $("#units").value};  // keep the other saved prefs
+    await api("/api/prefs", {prefs}); PREFS = prefs; profile(); } catch (e) { flash($("#um"), e.message); } };
   m.querySelectorAll("[data-s]").forEach(b => b.onclick = () => b.classList.toggle("on"));
   $("#hgeo").onclick = async () => { try { const [lo, la] = await here(); $("#hlon").value = lo; $("#hlat").value = la; } catch (e) { flash($("#m"), e.message); } };
   $("#save").onclick = async () => { try {
     const body = {display_name: $("#dn").value, styles: [...m.querySelectorAll("[data-s].on")].map(b => b.dataset.s), discoverable: $("#disc").checked,
-                  dist_min_km: $("#dmin").value ? +$("#dmin").value : null, dist_max_km: $("#dmax").value ? +$("#dmax").value : null};
+                  dist_min_km: stored("#dmin", ME.dist_min_km), dist_max_km: stored("#dmax", ME.dist_max_km)};
     if ($("#hlon").value && $("#hlat").value) body.home = {point: [+$("#hlon").value, +$("#hlat").value], label: "Home"};
     await api("/api/rt/profile", body); flash($("#m"), "Saved", true); } catch (e) { flash($("#m"), e.message); } };
   $("#hclr").onclick = async () => { await api("/api/rt/profile", {home: null}); profile(); };
@@ -162,8 +178,8 @@ async function newRide() {
     <div class="row"><h4 style="flex:1">Waypoints</h4><button id="addwp" style="flex:0 0 auto">+ Add waypoint</button></div>
     <div id="wps"></div>
     <p class="mut">Click the map to drop the next waypoint, or search a row above. Drag a pin to fine-tune. Mark one waypoint "Finish here" to end there; otherwise the ride loops back to the meetup. Your progress is saved automatically as you go, even if you navigate away or reload.</p>
-    <div id="map"></div><p class="mut" id="routeinfo"></p>
-    <div id="roadsbox"><h4>Roads</h4><div class="row"><button id="find">Find twisty roads near meetup</button><input id="rad" type="number" value="60" style="flex:0 0 5rem"></div><div id="roads"></div><p class="mut">${esc(META.coverage)}</p></div>
+    <div id="map"></div><div class="row"><p class="mut" id="routeinfo"></p><button id="lastwp" style="flex:0 0 auto">Show last waypoint</button></div>
+    <div id="roadsbox"><h4>Roads</h4><label for="near">Search near</label><select id="near"></select><div class="row"><button id="find">Find twisty roads</button><input id="rad" type="number" value="${miles() ? 40 : 60}" aria-label="Search radius in ${UL()}" style="flex:0 0 5rem"><span class="mut" style="flex:0">${UL()}</span></div><div id="roads"></div><p class="mut">${esc(coverage(META.coverage))}</p></div>
     <button class="p" id="mk">Create ride</button><div id="m"></div></div>`;
   const upd = () => { const t = rt[$("#ty").value]; $("#roadsbox").hidden = !t.roads; $("#tn").textContent = t.note || ""; };
   $("#ty").onchange = () => { upd(); saveDraft(); }; upd();
@@ -184,6 +200,16 @@ async function newRide() {
     else MAP.setView([point[1], point[0]], 15);
   }
 
+  // Points the road search can centre on: the start and every placed waypoint. Follows the last waypoint until the rider picks one.
+  let nearPick = null;
+  const places = () => [meetup, ...wps].filter(p => p.point);
+  const placeName = p => p === meetup ? `Start: ${meetup.label}` : `${wps.indexOf(p) + 1}. ${p.label}`;
+  function refreshNear() {
+    const list = places(), sel = list.includes(nearPick) ? nearPick : list[list.length - 1];
+    $("#near").innerHTML = list.length ? list.map((p, i) => `<option value="${i}" ${p === sel ? "selected" : ""}>${esc(placeName(p))}</option>`).join("") : `<option value="">Set a start first</option>`;
+    $("#lastwp").hidden = !wps.some(w => w.point);
+  }
+
   async function preview() {
     const pts = orderedPoints();
     if (line) { MAP.removeLayer(line); line = null; }
@@ -192,7 +218,7 @@ async function newRide() {
     const mine = ++previewReq;
     try { const d = await api("/api/custom/preview", {points: pts}); if (mine !== previewReq) return;
       line = L.polyline(d.line.map(p => [p[1], p[0]]), {color: "#ff8a3d", weight: 5}).addTo(MAP);
-      $("#routeinfo").textContent = `Route preview: ${d.km} km`;
+      $("#routeinfo").textContent = `Route preview: ${dist(d.km)}`;
     } catch (e) { if (mine === previewReq) $("#routeinfo").textContent = "Route preview unavailable: " + e.message; }
   }
 
@@ -203,10 +229,11 @@ async function newRide() {
     if (meetupMarker) meetupMarker.setLatLng([point[1], point[0]]);
     else { meetupMarker = L.marker([point[1], point[0]], {draggable: true, icon: L.divIcon({html: "Start", className: "startpin", iconSize: [48, 24], iconAnchor: [24, 12]})}).addTo(MAP).bindTooltip("Ride start / meetup");
       meetupMarker.on("dragend", () => { const p = meetupMarker.getLatLng(); setMeetup([p.lng, p.lat], meetup.label, true); }); }
-    if (!keepView) showPlace(point); preview(); saveDraft();
+    if (!keepView) showPlace(point); refreshNear(); preview(); saveDraft();
   }
 
   function renderWps() {
+    setTimeout(refreshNear);
     $("#wps").innerHTML = wps.map((w, i) => `<div class="row place" data-i="${i}">
       <input class="wq" placeholder="Search address or place" value="${w.label ? esc(w.label) : ""}">
       <button class="wgo" style="flex:0 0 auto">Search</button>
@@ -230,7 +257,7 @@ async function newRide() {
   function redrawWpMarkers() {
     wpMarkers.forEach(mk => MAP.removeLayer(mk)); wpMarkers = [];
     wps.forEach((w, i) => { if (!w.point) return;
-      const mk = L.marker([w.point[1], w.point[0]], {draggable: true, icon: L.divIcon({html: String(i + 1), className: "", iconSize: [22, 22], iconAnchor: [11, 11]})}).addTo(MAP).bindTooltip(esc(w.label || `Waypoint ${i + 1}`));
+      const mk = L.marker([w.point[1], w.point[0]], {draggable: true, icon: L.divIcon({html: String(i + 1), className: "wppin", iconSize: [22, 22], iconAnchor: [11, 11]})}).addTo(MAP).bindTooltip(esc(w.label || `Waypoint ${i + 1}`));
       mk.on("dragend", () => { const p = mk.getLatLng(); w.point = [p.lng, p.lat]; preview(); saveDraft(); });
       wpMarkers.push(mk); });
   }
@@ -249,10 +276,17 @@ async function newRide() {
   renderWps(); redrawWpMarkers();
   if (meetup.point) setMeetup(meetup.point, meetup.label); else preview();
 
-  $("#find").onclick = async () => { try { if (!meetup.point) return flash($("#m"), "Set a meetup point first.");
-    const d = await api(`/api/rt/roads?lon=${meetup.point[0]}&lat=${meetup.point[1]}&max_km=${$("#rad").value}`);
-    $("#roads").innerHTML = d.roads.length ? d.roads.map(r => `<label style="display:block"><input type="checkbox" style="width:auto" value="${r.id}"> ${esc(r.name)} ${esc(r.ref)} · score ${r.score} · ${r.length_km} km · ${r.km_away} km away <span class="mut">${esc(r.where)}</span></label>`).join("")
-      : `<p class="mut">No ranked roads within that distance.</p>`; } catch (e) { flash($("#m"), e.message); } };
+  $("#near").onchange = () => { nearPick = places()[+$("#near").value] || null; };
+  $("#lastwp").onclick = () => { const w = [...wps].reverse().find(w => w.point); if (!w) return;
+    MAP.setView([w.point[1], w.point[0]], 14); $("#map").scrollIntoView({block: "center", behavior: "smooth"}); };
+  $("#find").onclick = async () => { try { const at = places()[+$("#near").value]; if (!at) return flash($("#m"), "Set a start point first.");
+    const d = await api(`/api/rt/roads?lon=${at.point[0]}&lat=${at.point[1]}&max_km=${Math.round(fromU($("#rad").value))}`);
+    // keep roads already ticked, so searching near a second waypoint doesn't drop them
+    const kept = [...$("#roads").querySelectorAll("input:checked")].map(i => i.parentElement);
+    const ids = new Set(kept.map(l => +l.querySelector("input").value));
+    $("#roads").innerHTML = `<p class="mut">Near ${esc(placeName(at))}</p>` + (d.roads.length ? d.roads.filter(r => !ids.has(r.id)).map(r => `<label style="display:block"><input type="checkbox" style="width:auto" value="${r.id}"> ${esc(r.name)} ${esc(r.ref)} · score ${r.score} · ${dist(r.length_km)} · ${dist(r.km_away)} away <span class="mut">${esc(r.where)}</span></label>`).join("")
+      : `<p class="mut">No ranked roads within that distance.</p>`);
+    $("#roads").prepend(...kept); } catch (e) { flash($("#m"), e.message); } };
   $("#mk").onclick = async () => { try {
     if (!meetup.point) return flash($("#m"), "Set a meetup point first.");
     const stops = wps.filter((w, i) => w.point && i !== destIdx).map(w => ({label: w.label, point: w.point}));
@@ -346,10 +380,10 @@ async function ride(id) {
   let r; try { r = await api(`/api/rt/rides/${id}`); } catch (e) { m.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
   const mine = r.attendees.find(a => a.id === ME.id); const org = r.organizer === ME.id;
   const buddies = org ? (await api("/api/rt/buddies")).buddies.filter(b => b.relationship === "buddy" && !r.attendees.some(a => a.id === b.id)) : [];
-  m.innerHTML = `<div class="card"><h3>${esc(r.title)} <span class="pill">${esc(r.ride_type)}</span></h3><p class="mut">${esc(r.date)} · meet at ${esc(r.meetup.label)} · ${r.group_route.km ?? "?"} km group route
+  m.innerHTML = `<div class="card"><h3>${esc(r.title)} <span class="pill">${esc(r.ride_type)}</span></h3><p class="mut">${esc(r.date)} · meet at ${esc(r.meetup.label)} · ${dist(r.group_route.km)} group route
     ${r.destination ? " · ends at " + esc(r.destination.label) : " · loop"}</p>${r.ride_type_note ? `<p class="mut">${esc(r.ride_type_note)}</p>` : ""}
     <div id="map"></div><p class="mut">Orange: group route (everyone sees this). Green: your own approach and return, from your home; only you see these.</p>
-    ${r.my_legs.note ? `<p class="mut">${esc(r.my_legs.note)}</p>` : `<p class="mut">Your approach ${r.my_legs.approach.km} km, return ${r.my_legs.return.km} km.</p>`}
+    ${r.my_legs.note ? `<p class="mut">${esc(r.my_legs.note)}</p>` : `<p class="mut">Your approach ${dist(r.my_legs.approach.km)}, return ${dist(r.my_legs.return.km)}.</p>`}
     <div class="row"><a href="/api/rt/rides/${id}/gpx" download><button>Group GPX</button></a><a href="/api/rt/rides/${id}/gpx?personal=1" download><button class="p">My GPX (with my legs)</button></a></div></div>
     <div class="card"><h4>Your RSVP</h4><div class="row">${["yes", "maybe", "no"].map(x => `<button data-rs="${x}" class="${mine && mine.rsvp === x ? "p" : ""}">${x}</button>`).join("")}</div></div>
     <div class="card"><h4>Running late?</h4><p class="mut">Driving time from YOUR location to each stop, in order — nobody else's position is used or shared. Pick whichever you can still reach.</p>
@@ -358,7 +392,7 @@ async function ride(id) {
     <div class="card"><h4>Riders</h4>${r.attendees.map(a => `<div><b>${esc(a.display_name)}</b> <span class="pill">${esc(a.rsvp)}</span> ${a.bikes.map(b => `<span class="pill">${esc(b.category)}${b.make_model ? " · " + esc(b.make_model) : ""}</span>`).join("")}</div>`).join("")}
     ${org ? (buddies.length ? `<h4>Invite buddies</h4>${buddies.map(b => `<button data-inv="${b.id}">${esc(b.display_name)}</button>`).join(" ")}` : `<p class="mut">All your buddies are invited, or you have none yet.</p>`) : ""}</div>
     <section class="card" id="equipment"><p class="mut">Loading shared equipment…</p></section>
-    <p class="mut">Not yet in this slice: ${r.deferred.join(", ")}. ${esc(r.coverage)}</p><button id="back">Back</button>`;
+    <p class="mut">Not yet in this slice: ${r.deferred.join(", ")}. ${esc(coverage(r.coverage))}</p><button id="back">Back</button>`;
   equipment($("#equipment"), r, mine, org);
   m.querySelectorAll("[data-rs]").forEach(b => b.onclick = async () => { await api("/api/rt/rides/rsvp", {ride: id, rsvp: b.dataset.rs}); ride(id); });
   m.querySelectorAll("[data-inv]").forEach(b => b.onclick = async () => { await api("/api/rt/rides/invite", {ride: id, id: +b.dataset.inv}); ride(id); });
@@ -376,7 +410,7 @@ async function ride(id) {
     $("#catchup").innerHTML = `<p class="mut">Calculating…</p>`;
     try {
       const d = await api("/api/rt/rides/catchup", {ride: id, point});
-      $("#catchup").innerHTML = d.options.map((o, i) => `<div class="row" data-o="${i}"><b>${esc(o.label)}</b><span class="mut">${o.km} km · ~${o.minutes} min</span>
+      $("#catchup").innerHTML = d.options.map((o, i) => `<div class="row" data-o="${i}"><b>${esc(o.label)}</b><span class="mut">${dist(o.km)} · ~${o.minutes} min</span>
         <button class="show" style="flex:0 0 auto">Show on map</button>
         <a target="_blank" style="flex:0 0 auto" href="https://www.google.com/maps/dir/?api=1&destination=${o.point[1]},${o.point[0]}&travelmode=driving"><button style="flex:0 0 auto">Directions</button></a></div>`).join("");
       $("#catchup").querySelectorAll("[data-o]").forEach(row => row.querySelector(".show").onclick = () => {
