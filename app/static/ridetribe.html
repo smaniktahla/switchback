@@ -22,6 +22,7 @@ label{color:var(--mut);font-size:.85rem}.row{display:flex;gap:.5rem;align-items:
 .place>input{flex:1 0 100%}
 .wppin{background:#fff;color:#111;border:2px solid #111;border-radius:50%;font-weight:700;text-align:center;line-height:18px}
 .startpin{background:#ff8a3d;color:#111;border:2px solid #111;border-radius:6px;font-weight:700;text-align:center;line-height:20px}
+.homepin{background:var(--ok);color:#111;border:2px solid #111;border-radius:50%;font-weight:700;text-align:center;line-height:22px}
 #map{height:320px;border-radius:10px;margin:.5rem 0}#homemap{height:220px;border-radius:10px;margin:.5rem 0}.err{color:var(--bad)}.okc{color:var(--ok)}
 </style></head><body>
 <header><b>RideTribe</b><small class="mut">on Switchback</small><span id="who"></span></header>
@@ -113,7 +114,7 @@ async function profile() {
     home.point = point; home.label = label || home.label || "Home";
     $("#hlbl").textContent = `✓ ${home.label} (${point[1].toFixed(4)}, ${point[0].toFixed(4)})`; $("#hlbl").className = "mut okc";
     if (homeMarker) homeMarker.setLatLng([point[1], point[0]]);
-    else { homeMarker = L.marker([point[1], point[0]], {draggable: true}).addTo(HOMEMAP).bindTooltip("Home");
+    else { homeMarker = L.marker([point[1], point[0]], {draggable: true, icon: L.divIcon({html: "H", className: "homepin", iconSize: [24, 24], iconAnchor: [12, 12]})}).addTo(HOMEMAP).bindTooltip("Home");
       homeMarker.on("dragend", () => { const p = homeMarker.getLatLng(); setHome([p.lng, p.lat], home.label, true); }); }
     if (!keepView) HOMEMAP.setView([point[1], point[0]], 13);
   }
