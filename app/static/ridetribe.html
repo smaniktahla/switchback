@@ -94,6 +94,10 @@ async function profile() {
     <p class="mut" id="hlbl">${ME.home ? `✓ ${esc(ME.home.label)} (${ME.home.point[1].toFixed(4)}, ${ME.home.point[0].toFixed(4)})` : "Not set — search, use your location, or click the map."}</p>
     <div id="homemap"></div>
     <div class="row"><button class="p" id="save">Save</button><button id="hclr">Clear home</button></div><div id="m"></div></div>
+    <div class="card"><h3>Ride guidelines</h3><p class="mut">Starting list for rides you organize — suggestions for the group, never binding on anyone, and editable per ride afterward.</p>
+    <div id="gl"></div>
+    <div class="row"><input id="gtext" placeholder="Add a guideline"><button id="gadd" style="flex:0 0 auto">Add</button></div>
+    <div class="chips" id="gpresets"></div></div>
     <div class="card"><h3>Your bikes</h3><p class="mut">Category is shown on your profile. Make/model stays private unless you share it with a buddy.</p>
     ${ME.bikes.map(b => `<div class="row"><span>${esc(b.category)} ${b.make_model ? "· " + esc(b.make_model) : ""}</span><button data-del="${b.id}">Remove</button></div>`).join("")}
     <div class="row"><select id="bc">${META.bike_categories.map(c => `<option>${c}</option>`).join("")}</select><input id="bm" placeholder="make / model (optional, private)"></div>
@@ -123,9 +127,22 @@ async function profile() {
   $("#hgo").onclick = async () => { const g = await geocode($("#hq").value); if (!g) return flash($("#m"), "Not found; click the map instead."); setHome(g.point, g.label); };
   $("#hq").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); $("#hgo").click(); } };
   $("#hgeo").onclick = async () => { try { const [lo, la] = await here(); setHome([lo, la], home.label); } catch (e) { flash($("#m"), e.message + (location.protocol === "http:" && location.hostname !== "localhost" ? " (location needs HTTPS except on localhost)" : "")); } };
+
+  const guidelines = [...ME.ride_guidelines];
+  function renderGuidelines() {
+    $("#gl").innerHTML = guidelines.length ? guidelines.map((g, i) => `<div class="row"><span>${esc(g)}</span><button data-grm="${i}" style="flex:0 0 auto">Remove</button></div>`).join("")
+      : `<p class="mut">No guidelines yet.</p>`;
+    $("#gl").querySelectorAll("[data-grm]").forEach(b => b.onclick = () => { guidelines.splice(+b.dataset.grm, 1); renderGuidelines(); });
+    $("#gpresets").innerHTML = META.guideline_presets.filter(p => !guidelines.includes(p)).map(p => `<button data-gpreset="${esc(p)}">+ ${esc(p)}</button>`).join("");
+    $("#gpresets").querySelectorAll("[data-gpreset]").forEach(b => b.onclick = () => { guidelines.push(b.dataset.gpreset); renderGuidelines(); });
+  }
+  renderGuidelines();
+  $("#gadd").onclick = () => { const t = $("#gtext").value.trim(); if (!t) return; guidelines.push(t); $("#gtext").value = ""; renderGuidelines(); };
+  $("#gtext").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); $("#gadd").click(); } };
+
   $("#save").onclick = async () => { try {
     const body = {display_name: $("#dn").value, styles: [...m.querySelectorAll("[data-s].on")].map(b => b.dataset.s), discoverable: $("#disc").checked,
-                  dist_min_km: stored("#dmin", ME.dist_min_km), dist_max_km: stored("#dmax", ME.dist_max_km)};
+                  dist_min_km: stored("#dmin", ME.dist_min_km), dist_max_km: stored("#dmax", ME.dist_max_km), ride_guidelines: guidelines};
     if (home.point) body.home = {point: home.point, label: home.label};
     await api("/api/rt/profile", body); flash($("#m"), "Saved", true); } catch (e) { flash($("#m"), e.message); } };
   $("#hclr").onclick = async () => { await api("/api/rt/profile", {home: null}); ME = await api("/api/rt/me"); profile(); };
@@ -475,6 +492,9 @@ async function ride(id) {
       ${r.group_route.forecast.map(forecastRow).join("")}
       ${r.my_legs.approach && r.my_legs.approach.forecast ? `<p class="mut">Your approach / return</p>${r.my_legs.approach.forecast.map(forecastRow).join("")}${r.my_legs.return.forecast.map(forecastRow).join("")}` : ""}
       <p class="mut">Forecast, not a guarantee — always check conditions before you ride.</p></div>` : ""}
+    <div class="card"><h4>Ride guidelines</h4><p class="mut">Suggestions for the group, not binding on anyone.</p>
+      <div id="gdl">${r.guidelines.length ? r.guidelines.map(g => `<div class="row"><span>${esc(g.text)}</span>${org ? `<button data-gdlrm="${g.id}" style="flex:0 0 auto">Remove</button>` : ""}</div>`).join("") : `<p class="mut">None yet.</p>`}</div>
+      ${org ? `<div class="row"><input id="gdltext" placeholder="Add a guideline"><button id="gdladd" style="flex:0 0 auto">Add</button></div><div class="chips" id="gdlpresets"></div>` : ""}</div>
     <div class="card"><h4>Your RSVP</h4><div class="row">${["yes", "maybe", "no"].map(x => `<button data-rs="${x}" class="${mine && mine.rsvp === x ? "p" : ""}">${x}</button>`).join("")}</div></div>
     <div class="card"><h4>Running late?</h4><p class="mut">Driving time from YOUR location to each stop, in order — nobody else's position is used or shared. Pick whichever you can still reach.</p>
       <div class="row"><input id="clq" placeholder="Search your current location"><button id="clgo">Search</button><button id="clgeo">Use my location</button></div>
@@ -491,6 +511,12 @@ async function ride(id) {
   if (org) {
     $("[data-editride]").onclick = () => newRide(id);
     $("[data-delride]").onclick = () => deleteRide(id, r.title, () => { history.replaceState(null, "", location.pathname); show("rides"); });
+    m.querySelectorAll("[data-gdlrm]").forEach(b => b.onclick = async () => { await api("/api/rt/rides/guidelines/delete", {ride: id, id: +b.dataset.gdlrm}); ride(id); });
+    $("#gdladd").onclick = async () => { const t = $("#gdltext").value.trim(); if (!t) return; try { await api("/api/rt/rides/guidelines", {ride: id, text: t}); ride(id); } catch (e) { alert(e.message); } };
+    $("#gdltext").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); $("#gdladd").click(); } };
+    const haveGdl = new Set(r.guidelines.map(g => g.text));
+    $("#gdlpresets").innerHTML = META.guideline_presets.filter(p => !haveGdl.has(p)).map(p => `<button data-gdlpreset="${esc(p)}">+ ${esc(p)}</button>`).join("");
+    $("#gdlpresets").querySelectorAll("[data-gdlpreset]").forEach(b => b.onclick = async () => { await api("/api/rt/rides/guidelines", {ride: id, text: b.dataset.gdlpreset}); ride(id); });
   }
   if (MAP) MAP.remove(); MAP = L.map("map"); L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom: 18, attribution: "© OpenStreetMap contributors"}).addTo(MAP);
   const ll = pts => pts.map(p => [p[1], p[0]]); const g = L.polyline(ll(r.group_route.points), {color: "#ff8a3d", weight: 5}).addTo(MAP);

@@ -484,9 +484,9 @@ def rt_get(h, path, qs):
     if parts == ["roads"]:
         return RT.suggest_roads([qs.get("lon"), qs.get("lat")], qs.get("max_km", 60))
     if parts == ["meta"]:
-        from ridetribe import BIKE_CATEGORIES, COVERAGE, ITEM_KINDS, RIDE_TYPES, STYLES
+        from ridetribe import BIKE_CATEGORIES, COVERAGE, GUIDELINE_PRESETS, ITEM_KINDS, RIDE_TYPES, STYLES
         return {"styles": STYLES, "bike_categories": BIKE_CATEGORIES, "ride_types": RIDE_TYPES,
-                "coverage": COVERAGE, "open_signup": OPEN_SIGNUP, "item_kinds": ITEM_KINDS}
+                "coverage": COVERAGE, "open_signup": OPEN_SIGNUP, "item_kinds": ITEM_KINDS, "guideline_presets": GUIDELINE_PRESETS}
     raise ApiError(404, "Not found.")
 
 
@@ -526,6 +526,10 @@ def rt_post(h, p, req, u):
         return RT.rsvp(me, int(req["ride"]), req.get("rsvp"))
     if p == "/api/rt/rides/catchup":
         return RT.catchup(me, int(req["ride"]), req.get("point"))
+    if p == "/api/rt/rides/guidelines":
+        return RT.add_guideline(me, int(req["ride"]), req.get("text", ""))
+    if p == "/api/rt/rides/guidelines/delete":
+        RT.remove_guideline(me, int(req["ride"]), int(req["id"])); return {"ok": True}
     parts = p.split("/")[3:]
     if len(parts) >= 4 and parts[0] == "rides" and parts[2:4] == ["equipment", "items"]:
         rid = int(parts[1])
