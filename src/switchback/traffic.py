@@ -32,9 +32,13 @@ def fetch_segments(bbox, cache):
     return r
 
 
-def join_road(lon, lat, segs, max_dist=25.0, max_angle=30.0, step=10.0):
-    """Assign each 10 m sample of the road to the nearest count segment that runs parallel to it."""
-    t = Transformer.from_crs(4326, 32618, always_xy=True)
+def join_road(lon, lat, segs, max_dist=25.0, max_angle=30.0, step=10.0, utm_epsg=32618):
+    """Assign each 10 m sample of the road to the nearest count segment that runs parallel to it.
+
+    utm_epsg defaults to UTM zone 18N (VA/MD's own zone); pass the zone appropriate to the data's
+    location for anywhere else (e.g. via geopandas' GeoDataFrame.estimate_utm_crs()).
+    """
+    t = Transformer.from_crs(4326, utm_epsg, always_xy=True)
     x, y = t.transform(np.asarray(lon), np.asarray(lat))
     s = np.r_[0.0, np.cumsum(np.hypot(np.diff(x), np.diff(y)))]
     n = max(int(s[-1] / step), 2)

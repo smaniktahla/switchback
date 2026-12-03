@@ -1,0 +1,11 @@
+[Unit]
+Description=Switchback nightly OSM ingest (one state + twisty scan)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/switchback
+ExecStart=/opt/switchback/scripts/nightly_ingest.sh
+# Keep a failed night from blocking the next one forever; investigate via journalctl.
+TimeoutStartSec=3h
