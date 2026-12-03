@@ -136,8 +136,9 @@ def _km_from(center, lon, lat):
     return float(np.hypot((lon - center[1]) * 111.32 * np.cos(np.radians(center[0])), (lat - center[0]) * 110.57))
 
 
-def read_region(pbf, state, center, radius_km):
+def read_region(pbf, state, center=None, radius_km=None):
     """Paved, public, drivable ways within radius_km of center (lat, lon), plus place-name nodes.
+    With center=None, returns every such way in the extract (e.g. a whole-state pbf).
 
     Paved rule: explicit unpaved surfaces are dropped; an untagged surface is accepted only for
     trunk/primary/secondary/tertiary; 'unclassified' needs an explicit paved surface tag.
@@ -160,9 +161,10 @@ def read_region(pbf, state, center, radius_km):
         pts = [(n.ref, n.lon, n.lat) for n in o.nodes if n.location.valid()]
         if len(pts) < 2:
             continue
-        mid = pts[len(pts) // 2]
-        if _km_from(center, mid[1], mid[2]) > radius_km:
-            continue
+        if center is not None:
+            mid = pts[len(pts) // 2]
+            if _km_from(center, mid[1], mid[2]) > radius_km:
+                continue
         ways.append({"id": o.id, "highway": hw, "ref": t.get("ref", ""), "name": t.get("name", ""),
                      "surface": s, "maxspeed": t.get("maxspeed", ""),
                      "oneway": t.get("oneway") in ("yes", "true", "1"), "pts": pts, "state": state})
