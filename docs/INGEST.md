@@ -34,6 +34,8 @@ scripts/ingest_state.py     -> data/derived/by_state/<slug>/*.pkl     (reuses th
                                 data/switchback.db [candidates, states] geometry scan + ranking
                                                                         unchanged: switchback.discover,
                                                                         switchback.scan, switchback.rank)
+scripts/fetch_hpms.py       -> data/switchback.db [candidates.aadt]   (nationwide traffic context;
+                                                                        see docs/TRAFFIC.md)
 scripts/export_candidates.py -> app/data/candidates.json              (what app/server.py reads;
                                                                         unchanged file format/shape)
 ```

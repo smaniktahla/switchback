@@ -1,8 +1,7 @@
-"""Join FHWA Highway Performance Monitoring System (HPMS) AADT data onto candidates already in
-data/switchback.db, filling in the "aadt"/"aadt_coverage" metrics that scripts/ingest_state.py
-leaves null for every state outside VA/MD (see docs/TRAFFIC.md for why this is a manual-download
-step rather than a nightly automated one: FHWA has no public nationwide live API, only a
-per-state bulk shapefile/geodatabase release you download by hand).
+"""Join a manually-downloaded FHWA HPMS AADT release (shapefile/geodatabase) onto candidates
+already in data/switchback.db. scripts/fetch_hpms.py, which pulls the same data live from USDOT's
+Socrata API, covers the normal case -- use this only for a vintage not available there (an older
+year, a state missing from the current API dataset, or if that dataset ever moves).
 
 Usage:
     python scripts/import_hpms.py <state_abbr> <path to .zip/.shp/.gdb from FHWA's HPMS release>
@@ -13,19 +12,14 @@ Known variants are tried automatically; override with --aadt-field/--year-field 
 (the script prints the columns it found so you can pick the right one).
 """
 import argparse
-import json
 import sqlite3
 import sys
-import time
 from pathlib import Path
 
-import numpy as np
+import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from switchback.rank import components, score
-from switchback.traffic import join_road
-
-import yaml
+from switchback.hpms import update_candidates_with_aadt
 
 ROOT = Path(__file__).resolve().parents[1]
 DB = ROOT / "data" / "switchback.db"
@@ -77,8 +71,6 @@ def main():
     if gdf.crs is None:
         sys.exit("input has no CRS; can't reproject for distance-based matching")
     gdf = gdf.to_crs(4326)
-    utm = gdf.estimate_utm_crs()
-    print(f"using {utm} for distance matching", flush=True)
     segs = to_geojson_features(gdf, aadt_field)
     print(f"{len(segs['features'])} segments with AADT > 0", flush=True)
     if not segs["features"]:
@@ -88,33 +80,9 @@ def main():
         sys.exit(f"no database at {DB}; run scripts/ingest_state.py for this state first")
     cfg = yaml.safe_load(open(ROOT / "config" / "mvp.yml"))
     con = sqlite3.connect(DB)
-    rows = con.execute("SELECT id, payload FROM candidates WHERE state = ?", (args.state,)).fetchall()
-    if not rows:
-        sys.exit(f"no candidates for state={args.state} in {DB}; ingest that state first")
-    print(f"matching against {len(rows)} candidates in {args.state} ...", flush=True)
-
-    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    updated = 0
-    for cid, payload in rows:
-        cand = json.loads(payload)
-        lon = np.array([p[0] for p in cand["line"]]); lat = np.array([p[1] for p in cand["line"]])
-        if len(lon) < 2:
-            continue
-        epsg = int(str(utm).split(":")[-1]) if "EPSG" in str(utm) else int(utm.to_epsg())
-        _, assigned = join_road(lon, lat, segs, max_dist=args.max_dist, utm_epsg=epsg)
-        vals = [a["AADT"] for a in assigned if a]
-        if not vals:
-            continue
-        cand["metrics"]["aadt"] = float(np.median(vals))
-        cand["metrics"]["aadt_coverage"] = round(len(vals) / len(assigned), 2)
-        comps = components(cand["metrics"])
-        cand["components"] = {k: round(v, 3) for k, v in comps.items()}
-        cand["score"] = round(score(comps, cfg["weights"]), 3)
-        con.execute("UPDATE candidates SET payload = ?, score = ?, updated_at = ? WHERE id = ?",
-                    (json.dumps(cand, separators=(",", ":")), cand["score"], now, cid))
-        updated += 1
-    con.commit(); con.close()
-    print(f"updated aadt on {updated}/{len(rows)} candidates in {args.state}", flush=True)
+    updated, total = update_candidates_with_aadt(con, cfg, args.state, segs, max_dist=args.max_dist)
+    con.close()
+    print(f"updated aadt on {updated}/{total} candidates in {args.state}", flush=True)
     print("run scripts/export_candidates.py to refresh app/data/candidates.json", flush=True)
 
 

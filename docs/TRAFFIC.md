@@ -1,57 +1,71 @@
 # Traffic (AADT) enrichment beyond VA/MD
 
 `scripts/mvp_build.py`'s `traffic()` pulls AADT straight from VA's and MD's own open-data ArcGIS
-layers. There's no equivalent for other states — not because it wasn't built, but because
-nothing equivalent at nationwide scope actually exists as a live API. What we found chasing
-FHWA's Highway Performance Monitoring System (HPMS), the standard nationwide AADT source:
+layers. There's no equivalent for other states in that script, but a real nationwide source does
+exist and is fully automated here: **FHWA's Highway Performance Monitoring System (HPMS)**,
+published as an ordinary public Socrata dataset on `data.transportation.gov`.
 
-- **No public nationwide live feature service.** The ArcGIS REST layers that come up searching
-  for "HPMS AADT" are either single-state extracts someone named confusingly (an Arizona-only
-  layer under a generic `HPMS_2024_Data` service name) or ad hoc per-state uploads on
-  `geo.dot.gov` with inconsistent schemas and, for most folders there (`HPMS_Public_Release`,
-  `NonPublicHPMS`, `HPMS_Measure`), a "Token Required" auth wall.
-- **The real nationwide channel is FHWA's annual bulk release**, now under
-  `highways.dot.gov/policy/policy-information/hpms/...` (moved from the old
-  `fhwa.dot.gov/policyinformation/hpms/shapefiles.cfm`), distributed as per-state shapefiles/
-  geodatabases you download by hand. Automated fetches from this environment got a 403 (looked
-  like bot-blocking, not a real access restriction — likely fine from an ordinary browser).
+(An earlier pass at this looked for a nationwide HPMS API under `fhwa.dot.gov`/`highways.dot.gov`
+and `geo.dot.gov`'s ArcGIS services and found only single-state extracts, inconsistent schemas,
+and auth walls — concluding, wrongly, that this needed a manual per-state download. The actual
+dataset was just on a different host: `data.transportation.gov`, as the Socrata SODA API.)
 
-So this is a **manual-download, then automated-join** workflow, not something `nightly_ingest.sh`
-can do on its own: there's no stable URL to poll, and the per-state files aren't small.
+## The dataset
+
+- Resource id **`6uzi-vq42`**, "HPMS Spatial All Sections - 2025" — confirmed all 17.4M rows
+  carry `year_record = "2025"`.
+- Query endpoint: `https://data.transportation.gov/resource/6uzi-vq42.json` (standard Socrata
+  SODA: `$where`, `$select`, `$limit`/`$offset` for pagination, no auth required at this volume;
+  an app token via `--app-token` raises the unauthenticated rate limit if nightly runs ever need it).
+- Relevant fields: `aadt`, `stateid` (unpadded numeric FIPS code as a string, e.g. `"1"` for
+  Alabama), `route_id`, `county_id`, `f_system`, `line` (a GeoJSON `LineString` geometry —
+  matching is purely by geometry, not by trying to reconcile route naming).
+- FHWA publishes a new dataset id each year (there's a separate `42um-tgh5` for 2024); if 2025's
+  id stops working, search `data.transportation.gov`'s catalog API for `HPMS Spatial All Sections`
+  to find the current one and update `RESOURCE` in `scripts/fetch_hpms.py`.
 
 ## Workflow
 
-1. Download the HPMS release for a state from FHWA (`highways.dot.gov/policy/policy-information/hpms`)
-   — a shapefile .zip or file geodatabase layer with line geometry and an AADT attribute.
-2. Make sure that state has already been through `scripts/ingest_state.py` (candidates need to
-   exist in `data/switchback.db` before there's anything to join AADT onto).
-3. Run:
+`scripts/fetch_hpms.py <state_abbr>` fetches that state's HPMS segments by FIPS code, then calls
+the shared `switchback.hpms.update_candidates_with_aadt()` (also used by `import_hpms.py` below)
+to match each candidate's line geometry against nearby, similarly-oriented HPMS segments — same
+approach as the existing VA/MD join in `switchback.traffic.join_road`, reprojected into whatever
+UTM zone fits that state's longitude — and writes the median AADT + match coverage back onto that
+state's candidates, then recomputes `components`/`score`.
 
-   ```bash
-   python scripts/import_hpms.py CO /path/to/colorado_hpms.zip
-   python scripts/export_candidates.py
-   ```
+`scripts/nightly_ingest.sh` now runs this automatically after every state's `ingest_state.py`
+step, so traffic enrichment is nationwide and fully part of the nightly batch job — no manual
+download needed for the common case.
 
-   `import_hpms.py` reprojects to a local UTM zone computed from the data itself (so it works
-   anywhere in the US, not just VA/MD's UTM 18N), matches each candidate road's geometry against
-   nearby, similarly-oriented HPMS segments (same approach as the existing VA/MD join in
-   `switchback.traffic.join_road`), and writes the median AADT + match coverage back onto that
-   state's candidates. Re-running it for the same state just overwrites those fields.
-4. HPMS field names vary by release vintage (older shapefiles truncate to 8-character DBF names).
-   The script tries several known variants (`AADT`, `AADT_VAL`, `CUR_AADT`, ...) and prints the
-   actual columns it found if none match, so you can pass `--aadt-field`/`--year-field` explicitly.
+```bash
+python scripts/ingest_state.py colorado
+python scripts/fetch_hpms.py CO
+python scripts/export_candidates.py
+```
 
-## Alternative: metro-first direct state DOT APIs
+## Fallback: a manually-downloaded release
 
-If a state's HPMS release is awkward to get, or you want *more current* data than HPMS's annual
-cycle for specific high-value metro areas, the other option is replicating VA/MD's approach
-directly: most state DOTs publish their own AADT layer via an open ArcGIS REST endpoint (that's
-literally what `src/switchback/traffic.py`'s `LAYER` constant and `mvp_build.py`'s `SHA` constant
-already are, for VA and MD respectively). Adding a state means finding that state's equivalent
-endpoint and adding a small `fetch_segments`-style function for it — no new infrastructure, just
-more per-state glue, same tradeoff as the original VA/MD code: good freshness, zero nationwide
-coverage until each state gets done by hand.
+`scripts/import_hpms.py <state_abbr> <path>` still exists for a shapefile/geodatabase you
+downloaded by hand — useful for a year not in the live dataset, a state missing from it, or if
+`data.transportation.gov` ever goes away and FHWA's bulk shapefile page (now under
+`highways.dot.gov/policy/policy-information/hpms/...`) becomes the only option again. It shares
+the same matching code, just reads a local file via geopandas instead of the API, and
+auto-detects field-name variants since older shapefile vintages truncate DBF column names to 8
+characters.
 
-Not built here: no state DOT endpoints beyond VA/MD have been identified or wired up yet. This is
-a reasonable next step if a specific metro area turns out to matter more than nationwide HPMS
-coverage.
+## Known limits either way
+
+- Low-volume rural roads — exactly the twisty backroads this app cares about — are less likely to
+  have a real traffic count and more likely to be interpolated/modeled between counted segments,
+  sometimes a year or more stale. This is true of HPMS generally, not specific to how it's fetched
+  here. `rank.py` already treats a missing match as neutral (0.5), not a zero.
+- Matching is geometry-based (nearest, similarly-oriented segment within `--max-dist` metres), not
+  an id join, since HPMS's `route_id` doesn't correspond to OSM's `ref`/`name`. A road with sparse
+  HPMS coverage nearby may get `aadt_coverage` well under 1.0, or stay null if nothing matched.
+
+## Metro-first alternative (not built)
+
+If a specific metro area needs fresher data than HPMS's annual cycle, the other option is
+replicating VA/MD's direct-DOT-API approach (`switchback.traffic`'s `LAYER` constant) for that
+state's own open-data traffic layer — better freshness, but back to one-state-at-a-time glue
+instead of the single nationwide HPMS pull.
