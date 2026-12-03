@@ -19,6 +19,7 @@ import math
 import time
 
 from store import ApiError
+from switchback import weather
 
 STYLES = ["twisties", "touring", "scenic", "adventure", "social"]          # proposed taxonomy, extensible
 BIKE_CATEGORIES = ["sport", "cruiser", "adv", "dirt", "touring", "sport-touring", "naked", "dual-sport", "other"]
@@ -51,6 +52,54 @@ def _hav_km(a, b):
     la1, la2 = math.radians(a[1]), math.radians(b[1]); dl = math.radians(b[0] - a[0]); dp = la2 - la1
     h = math.sin(dp / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin(dl / 2) ** 2
     return 6371.0 * 2 * math.asin(math.sqrt(h))
+
+
+def _parse_depart_at(s):
+    """ISO 8601 -> UNIX epoch seconds (UTC). Naive timestamps are treated as UTC, not local time."""
+    if s is None:
+        return None
+    if not isinstance(s, str) or len(s) > 40:
+        raise ApiError(400, "Departure time must be an ISO 8601 timestamp.")
+    try:
+        import datetime
+        s2 = s[:-1] + "+00:00" if s.endswith("Z") else s
+        dt = datetime.datetime.fromisoformat(s2)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt.timestamp()
+    except Exception:
+        raise ApiError(400, "Departure time must be an ISO 8601 timestamp, e.g. 2026-12-10T09:00:00Z.")
+
+
+def _iso(epoch):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
+
+
+def _route_forecast_points(route, depart_at_epoch):
+    """One (label, point, eta_epoch) per leg of `route` (its own departure time), plus the final point,
+    using the "secs" each leg already carries from routing. No sample is invented for a leg with no timing."""
+    if depart_at_epoch is None:
+        return []
+    out, cum = [], 0.0
+    parts = route.get("parts") or []
+    pts = route.get("points") or []
+    for part in parts:
+        if part.get("i0") is None or part["i0"] >= len(pts):
+            continue
+        out.append((part.get("label", part.get("kind", "leg")), pts[part["i0"]], depart_at_epoch + cum))
+        cum += part.get("secs") or 0
+    if pts:
+        out.append(("end", pts[-1], depart_at_epoch + cum))
+    return out
+
+
+def _sample_forecasts(points):
+    """points: [(label, [lon, lat], eta_epoch)] -> forecast samples, one call per point, no interpolation across legs."""
+    out = []
+    for label, pt, eta in points:
+        f = weather.forecast(pt[1], pt[0], eta)
+        out.append({"label": label, "point": pt, "eta": _iso(eta), **f})
+    return out
 
 
 class Tribe:
@@ -92,6 +141,9 @@ class Tribe:
                     AND item_id IN (SELECT id FROM rt_ride_items WHERE ride_id=NEW.ride_id);
             END;
         """)
+        # Migration for installs created before weather/depart_at (weather-intelligence.md): add the column if missing.
+        if "depart_at" not in {r["name"] for r in store.db.execute("PRAGMA table_info(rt_rides)")}:
+            store.db.execute("ALTER TABLE rt_rides ADD COLUMN depart_at TEXT")
 
     # ---------------------------------------------------------------- relationships
     def blocked(self, a, b):
@@ -288,10 +340,12 @@ class Tribe:
         ids = {c["id"] for c in self.cands(uid)}
         if any(r not in ids for r in roads):
             raise ApiError(400, "Unknown road.")
+        depart_at = _parse_depart_at(req.get("depart_at"))
         with self.s.lock:
-            cur = self.s.x("INSERT INTO rt_rides(organizer, title, ride_type, ride_date, meetup, stops, roads, destination, created) VALUES(?,?,?,?,?,?,?,?,?)",
+            cur = self.s.x("""INSERT INTO rt_rides(organizer, title, ride_type, ride_date, meetup, stops, roads, destination, created, depart_at)
+                              VALUES(?,?,?,?,?,?,?,?,?,?)""",
                            uid, title, rtype, str(req.get("date", ""))[:20], json.dumps(meetup), json.dumps(stops), json.dumps(roads),
-                           json.dumps(dest) if dest else None, int(time.time()))
+                           json.dumps(dest) if dest else None, int(time.time()), _iso(depart_at) if depart_at is not None else None)
             self.s.x("INSERT INTO rt_attendees(ride_id, user_id, rsvp, updated) VALUES(?,?,?,?)", cur.lastrowid, uid, "yes", int(time.time()))
         return {"id": cur.lastrowid}
 
@@ -339,10 +393,13 @@ class Tribe:
             req = {"start": meetup["point"], "end": end, "loop": dest is None, "segments": [{"id": x} for x in roads], "connectors": rt["connectors"]}
             route = self.build(req, user)
         else:
-            pts, km = [meetup["point"]], 0.0
+            pts, km, secs_total, parts = [meetup["point"]], 0.0, 0.0, []
             for s in stops + ([dest] if dest else []):
-                co, d, _t = self.gh_route(pts[-1], s["point"], "car"); pts += [c[:2] for c in co[1:]]; km += d / 1000
-            route = {"points": pts, "parts": [{"kind": "connector", "label": "group route", "i0": 0, "i1": len(pts) - 1, "km": round(km, 2), "ext": False}], "km": round(km, 1)}
+                i0 = len(pts) - 1
+                co, d, secs = self.gh_route(pts[-1], s["point"], "car")
+                pts += [c[:2] for c in co[1:]]; km += d / 1000; secs_total += secs
+                parts.append({"kind": "connector", "label": s["label"], "i0": i0, "i1": len(pts) - 1, "km": round(d / 1000, 2), "secs": secs, "ext": False})
+            route = {"points": pts, "parts": parts, "km": round(km, 1), "minutes": round(secs_total / 60)}
         return route
 
     def _visible_attendees(self, viewer, rid):
@@ -360,14 +417,22 @@ class Tribe:
         for a in self._visible_attendees(viewer, rid):
             v = self.profile_view(viewer, a["user_id"]); v.pop("home", None)      # a ride never exposes anyone's home
             attendees.append({**{k: v[k] for k in ("id", "username", "display_name", "bikes")}, "rsvp": a["rsvp"]})
+        depart_at_epoch = _parse_depart_at(r["depart_at"]) if r["depart_at"] else None
+        deferred = ["fuel stops"]
+        if depart_at_epoch is None:
+            deferred.append("timed-route weather (set a departure time on the ride to enable)")
         out = {"id": r["id"], "title": r["title"], "ride_type": r["ride_type"], "ride_type_note": RIDE_TYPES[r["ride_type"]].get("note"),
-               "date": r["ride_date"], "organizer": r["organizer"], "meetup": json.loads(r["meetup"]), "stops": json.loads(r["stops"]),
+               "date": r["ride_date"], "depart_at": r["depart_at"], "organizer": r["organizer"], "meetup": json.loads(r["meetup"]), "stops": json.loads(r["stops"]),
                "roads": json.loads(r["roads"]), "destination": json.loads(r["destination"]) if r["destination"] else None,
-               "attendees": attendees, "coverage": COVERAGE, "deferred": ["fuel stops", "timed-route weather"]}
+               "attendees": attendees, "coverage": COVERAGE, "deferred": deferred}
         if with_route:
             u = self.s.user(r["organizer"])
-            out["group_route"] = self._group_route(r, u)
-            out["my_legs"] = self.my_legs(viewer, r)
+            route = self._group_route(r, u)
+            if depart_at_epoch is not None:
+                route["forecast"] = _sample_forecasts(_route_forecast_points(route, depart_at_epoch))
+            out["group_route"] = route
+            group_secs = sum(p.get("secs") or 0 for p in route.get("parts") or [])
+            out["my_legs"] = self.my_legs(viewer, r, group_route_secs=group_secs, depart_at_epoch=depart_at_epoch)
         return out
 
     # ---------------------------------------------------------------- shared equipment
@@ -481,15 +546,26 @@ class Tribe:
             out.append(dict(item, covered_qty=covered, unconfirmed_qty=unconfirmed, status=status))
         return {"items": out}
 
-    def my_legs(self, viewer, r):
-        """Approach and return legs from the VIEWER's own home only. Nobody else's home is ever read here."""
+    def my_legs(self, viewer, r, group_route_secs=None, depart_at_epoch=None):
+        """Approach and return legs from the VIEWER's own home only. Nobody else's home is ever read here.
+        Weather samples the approach departure, meetup arrival, ride-end departure and home arrival, when the
+        ride has a departure time; `group_route_secs` is the shared route's own duration, needed to know when
+        the return leg starts (it is never guessed from distance alone)."""
         p = self._prof(viewer)
         if not p["home"]:
             return {"note": "Set a home in your profile to get your own approach and return legs."}
         home = json.loads(p["home"])["point"]; meetup = json.loads(r["meetup"])["point"]
         end = (json.loads(r["destination"]) if r["destination"] else json.loads(r["meetup"]))["point"]
-        a_co, a_d, _ = self.gh_route(home, meetup, "car"); b_co, b_d, _ = self.gh_route(end, home, "car")
-        return {"approach": {"points": [c[:2] for c in a_co], "km": round(a_d / 1000, 1)}, "return": {"points": [c[:2] for c in b_co], "km": round(b_d / 1000, 1)}}
+        a_co, a_d, a_secs = self.gh_route(home, meetup, "car"); b_co, b_d, b_secs = self.gh_route(end, home, "car")
+        out = {"approach": {"points": [c[:2] for c in a_co], "km": round(a_d / 1000, 1), "minutes": round(a_secs / 60)},
+               "return": {"points": [c[:2] for c in b_co], "km": round(b_d / 1000, 1), "minutes": round(b_secs / 60)}}
+        if depart_at_epoch is not None:
+            leaves_home_at = depart_at_epoch - a_secs
+            out["approach"]["forecast"] = _sample_forecasts([("leaves home", home, leaves_home_at), ("arrives at meetup", meetup, depart_at_epoch)])
+            if group_route_secs is not None:
+                ride_ends_at = depart_at_epoch + group_route_secs
+                out["return"]["forecast"] = _sample_forecasts([("leaves group", end, ride_ends_at), ("arrives home", home, ride_ends_at + b_secs)])
+        return out
 
     def ride_gpx(self, viewer, rid, personal):
         r = self._ride(viewer, rid)
