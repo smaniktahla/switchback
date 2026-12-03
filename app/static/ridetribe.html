@@ -22,7 +22,7 @@ label{color:var(--mut);font-size:.85rem}.row{display:flex;gap:.5rem;align-items:
 .place>input{flex:1 0 100%}
 .wppin{background:#fff;color:#111;border:2px solid #111;border-radius:50%;font-weight:700;text-align:center;line-height:18px}
 .startpin{background:#ff8a3d;color:#111;border:2px solid #111;border-radius:6px;font-weight:700;text-align:center;line-height:20px}
-#map{height:320px;border-radius:10px;margin:.5rem 0}.err{color:var(--bad)}.okc{color:var(--ok)}
+#map{height:320px;border-radius:10px;margin:.5rem 0}#homemap{height:220px;border-radius:10px;margin:.5rem 0}.err{color:var(--bad)}.okc{color:var(--ok)}
 </style></head><body>
 <header><b>RideTribe</b><small class="mut">on Switchback</small><span id="who"></span></header>
 <nav id="tabs" hidden><button data-t="rides" class="p">Rides</button><button data-t="tribe">Tribe</button><button data-t="discover">Discover</button><button data-t="profile">Me</button></nav>
@@ -89,7 +89,9 @@ async function profile() {
     <div class="row"><div><label>Preferred min ${UL()}</label><input id="dmin" type="number" value="${shown(ME.dist_min_km)}"></div><div><label>max ${UL()}</label><input id="dmax" type="number" value="${shown(ME.dist_max_km)}"></div></div>
     <label><input type="checkbox" id="disc" style="width:auto" ${ME.discoverable ? "checked" : ""}> Discoverable by other riders (name, styles, bike categories; never locations)</label>
     <h4>Home (private unless you share it with a specific buddy)</h4>
-    <div class="row"><input id="hlon" placeholder="lon" value="${ME.home ? ME.home.point[0] : ""}"><input id="hlat" placeholder="lat" value="${ME.home ? ME.home.point[1] : ""}"><button id="hgeo">Use my location</button></div>
+    <div class="row place"><input id="hq" placeholder="Search address or place"><button id="hgo">Search</button><button id="hgeo">Use my location</button></div>
+    <p class="mut" id="hlbl">${ME.home ? `✓ ${esc(ME.home.label)} (${ME.home.point[1].toFixed(4)}, ${ME.home.point[0].toFixed(4)})` : "Not set — search, use your location, or click the map."}</p>
+    <div id="homemap"></div>
     <div class="row"><button class="p" id="save">Save</button><button id="hclr">Clear home</button></div><div id="m"></div></div>
     <div class="card"><h3>Your bikes</h3><p class="mut">Category is shown on your profile. Make/model stays private unless you share it with a buddy.</p>
     ${ME.bikes.map(b => `<div class="row"><span>${esc(b.category)} ${b.make_model ? "· " + esc(b.make_model) : ""}</span><button data-del="${b.id}">Remove</button></div>`).join("")}
@@ -101,13 +103,31 @@ async function profile() {
     const st = await api("/api/state"), prefs = {...(st.user.prefs || {}), units: $("#units").value};  // keep the other saved prefs
     await api("/api/prefs", {prefs}); PREFS = prefs; profile(); } catch (e) { flash($("#um"), e.message); } };
   m.querySelectorAll("[data-s]").forEach(b => b.onclick = () => b.classList.toggle("on"));
-  $("#hgeo").onclick = async () => { try { const [lo, la] = await here(); $("#hlon").value = lo; $("#hlat").value = la; } catch (e) { flash($("#m"), e.message); } };
+
+  const home = ME.home ? {point: ME.home.point, label: ME.home.label} : {point: null, label: "Home"};
+  if (HOMEMAP) HOMEMAP.remove();
+  HOMEMAP = L.map("homemap").setView(home.point ? [home.point[1], home.point[0]] : [38.9, -77.3], home.point ? 13 : 6);
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom: 18, attribution: "© OpenStreetMap contributors"}).addTo(HOMEMAP);
+  let homeMarker = null;
+  function setHome(point, label, keepView) {
+    home.point = point; home.label = label || home.label || "Home";
+    $("#hlbl").textContent = `✓ ${home.label} (${point[1].toFixed(4)}, ${point[0].toFixed(4)})`; $("#hlbl").className = "mut okc";
+    if (homeMarker) homeMarker.setLatLng([point[1], point[0]]);
+    else { homeMarker = L.marker([point[1], point[0]], {draggable: true}).addTo(HOMEMAP).bindTooltip("Home");
+      homeMarker.on("dragend", () => { const p = homeMarker.getLatLng(); setHome([p.lng, p.lat], home.label, true); }); }
+    if (!keepView) HOMEMAP.setView([point[1], point[0]], 13);
+  }
+  if (home.point) setHome(home.point, home.label, true);
+  HOMEMAP.on("click", e => setHome([e.latlng.lng, e.latlng.lat], home.label));
+  $("#hgo").onclick = async () => { const g = await geocode($("#hq").value); if (!g) return flash($("#m"), "Not found; click the map instead."); setHome(g.point, g.label); };
+  $("#hq").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); $("#hgo").click(); } };
+  $("#hgeo").onclick = async () => { try { const [lo, la] = await here(); setHome([lo, la], home.label); } catch (e) { flash($("#m"), e.message + (location.protocol === "http:" && location.hostname !== "localhost" ? " (location needs HTTPS except on localhost)" : "")); } };
   $("#save").onclick = async () => { try {
     const body = {display_name: $("#dn").value, styles: [...m.querySelectorAll("[data-s].on")].map(b => b.dataset.s), discoverable: $("#disc").checked,
                   dist_min_km: stored("#dmin", ME.dist_min_km), dist_max_km: stored("#dmax", ME.dist_max_km)};
-    if ($("#hlon").value && $("#hlat").value) body.home = {point: [+$("#hlon").value, +$("#hlat").value], label: "Home"};
+    if (home.point) body.home = {point: home.point, label: home.label};
     await api("/api/rt/profile", body); flash($("#m"), "Saved", true); } catch (e) { flash($("#m"), e.message); } };
-  $("#hclr").onclick = async () => { await api("/api/rt/profile", {home: null}); profile(); };
+  $("#hclr").onclick = async () => { await api("/api/rt/profile", {home: null}); ME = await api("/api/rt/me"); profile(); };
   $("#addb").onclick = async () => { try { await api("/api/rt/bikes", {category: $("#bc").value, make_model: $("#bm").value}); profile(); } catch (e) { alert(e.message); } };
   m.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { await api("/api/rt/bikes/delete", {id: +b.dataset.del}); profile(); });
   $("#inv").onclick = async () => { const t = await api("/api/rt/invite-link", {}); const url = `${location.origin}/static/ridetribe.html?invite=${t.token}`;
@@ -374,7 +394,7 @@ async function equipment(section, ride, mine, organizer) {
   });
 }
 
-let MAP;
+let MAP, HOMEMAP;
 async function ride(id) {
   const m = $("#main"); m.innerHTML = `<p class="mut">Loading ride…</p>`;
   let r; try { r = await api(`/api/rt/rides/${id}`); } catch (e) { m.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
