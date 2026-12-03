@@ -321,7 +321,7 @@ class Tribe:
             km = _hav_km(near, c["line"][0])
             if km <= float(max_km):
                 out.append({"id": c["id"], "name": c["name"], "ref": c.get("ref", ""), "score": c.get("score"), "km_away": round(km, 1),
-                            "length_km": c.get("metrics", {}).get("length_km"), "where": c.get("where", "")})
+                            "length_km": c.get("metrics", {}).get("length_km"), "where": c.get("where", ""), "line": c["line"]})
         out.sort(key=lambda x: -(x["score"] or 0))
         return {"roads": out[:limit], "coverage": COVERAGE}
 
@@ -470,7 +470,7 @@ class Tribe:
             deferred.append("timed-route weather (set a departure time on the ride to enable)")
         roads = json.loads(r["roads"])
         by_id = {c["id"]: c for c in self.cands(r["organizer"])}   # roads were validated against the ORGANIZER's candidates at save time
-        road_details = [{"id": rid_, "name": by_id[rid_]["name"], "ref": by_id[rid_].get("ref", "")} for rid_ in roads if rid_ in by_id]
+        road_details = [{"id": rid_, "name": by_id[rid_]["name"], "ref": by_id[rid_].get("ref", ""), "line": by_id[rid_]["line"]} for rid_ in roads if rid_ in by_id]
         out = {"id": r["id"], "title": r["title"], "ride_type": r["ride_type"], "ride_type_note": RIDE_TYPES[r["ride_type"]].get("note"),
                "date": r["ride_date"], "depart_at": r["depart_at"], "organizer": r["organizer"], "meetup": json.loads(r["meetup"]), "stops": json.loads(r["stops"]),
                "roads": roads, "road_details": road_details, "destination": json.loads(r["destination"]) if r["destination"] else None,
