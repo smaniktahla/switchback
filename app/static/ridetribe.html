@@ -195,6 +195,25 @@ async function geocode(q) {
   return {point: [+j[0].lon, +j[0].lat], label: j[0].display_name.split(",").slice(0, 2).join(",")};
 }
 
+// <input type="datetime-local"> has no timezone of its own; treat its value as the browser's local time
+// and convert to/from the UTC ISO timestamp the server stores, so "9am" means 9am where the rider is.
+function departToInput(iso) {
+  if (!iso) return "";
+  const d = new Date(iso), pad = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+function departFromInput(v) { return v ? new Date(v).toISOString() : null; }
+function forecastRow(s) {
+  const when = new Date(s.eta).toLocaleString([], {dateStyle: "short", timeStyle: "short"});
+  if (!s.available) return `<div class="row"><span>${esc(s.label)}</span><span class="mut">${when}</span><span class="mut">forecast unavailable${s.reason ? ": " + esc(s.reason) : ""}</span></div>`;
+  const bits = [];
+  if (s.temperature_c != null) bits.push(`${Math.round(s.temperature_c)}°C`);
+  if (s.precipitation_probability_pct != null) bits.push(`${s.precipitation_probability_pct}% precip`);
+  if (s.wind_kmh != null) bits.push(`${Math.round(s.wind_kmh)} km/h wind${s.gusts_kmh != null ? `, gusts ${Math.round(s.gusts_kmh)}` : ""}`);
+  if (s.alerts && s.alerts.length) bits.push(`⚠️ ${s.alerts.map(esc).join(", ")}`);
+  return `<div class="row"><span>${esc(s.label)}</span><span class="mut">${when}</span><span>${bits.join(" · ") || "—"}</span></div>`;
+}
+
 const DRAFT_KEY = "ridetribe_draft_newride_v1";
 function loadDraft() { try { return JSON.parse(localStorage.getItem(DRAFT_KEY) || "null"); } catch (e) { return null; } }
 function clearDraft() { try { localStorage.removeItem(DRAFT_KEY); } catch (e) {} }
@@ -218,6 +237,7 @@ async function newRide(editId) {
     ${draft ? `<p class="mut">Restored your unsaved draft from ${new Date(draft.saved).toLocaleString()}. <button id="discard" style="flex:0 0 auto">Discard draft, start over</button></p>` : ""}
     <label>Title</label><input id="t" value="${editing ? esc(editing.title) : draft ? esc(draft.t) : "Sunday twisties"}">
     <div class="row"><div><label>Type</label><select id="ty">${Object.entries(rt).map(([k, v]) => `<option value="${k}" ${(editing ? editing.ride_type === k : draft && draft.ty === k) ? "selected" : ""}>${esc(v.label)}</option>`).join("")}</select></div><div><label>Date</label><input id="dt" type="date" value="${editing ? esc(editing.date) : draft ? esc(draft.dt) : ""}"></div></div>
+    <label>Departure (your local time; optional — enables a weather forecast for the ride)</label><input id="da" type="datetime-local" value="${editing ? departToInput(editing.depart_at) : draft ? esc(draft.da || "") : ""}">
     <p class="mut" id="tn"></p>
     <h4>Ride start / meetup (shared with invited riders)</h4>
     <div class="row place"><input id="mq" placeholder="Search address or place"><button id="mgo">Search</button><button id="mgeo">Use my location</button></div>
@@ -246,9 +266,9 @@ async function newRide(editId) {
   if (editing) $("#cancel").onclick = () => ride(editId);
   function saveDraft() {
     if (editing) return;
-    try { localStorage.setItem(DRAFT_KEY, JSON.stringify({t: $("#t").value, ty: $("#ty").value, dt: $("#dt").value, meetup, wps, destIdx, saved: Date.now()})); } catch (e) {}
+    try { localStorage.setItem(DRAFT_KEY, JSON.stringify({t: $("#t").value, ty: $("#ty").value, dt: $("#dt").value, da: $("#da").value, meetup, wps, destIdx, saved: Date.now()})); } catch (e) {}
   }
-  $("#t").oninput = saveDraft; $("#dt").oninput = saveDraft;
+  $("#t").oninput = saveDraft; $("#dt").oninput = saveDraft; $("#da").oninput = saveDraft;
 
   if (MAP) MAP.remove(); MAP = L.map("map").setView([38.9, -77.3], 8);
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom: 18, attribution: "© OpenStreetMap contributors"}).addTo(MAP);
@@ -352,7 +372,8 @@ async function newRide(editId) {
   $("#mk").onclick = async () => { try {
     if (!meetup.point) return flash($("#m"), "Set a meetup point first.");
     const stops = wps.filter((w, i) => w.point && i !== destIdx).map(w => ({label: w.label, point: w.point}));
-    const body = {title: $("#t").value, ride_type: $("#ty").value, date: $("#dt").value, meetup: {label: meetup.label, point: meetup.point}, stops,
+    const body = {title: $("#t").value, ride_type: $("#ty").value, date: $("#dt").value, depart_at: departFromInput($("#da").value),
+                  meetup: {label: meetup.label, point: meetup.point}, stops,
                   roads: [...$("#roads").querySelectorAll("input:checked")].map(i => +i.value),
                   destination: (destIdx !== null && wps[destIdx].point) ? {label: wps[destIdx].label || "Destination", point: wps[destIdx].point} : null};
     if (editing) { await api("/api/rt/rides/update", {ride: editId, ...body}); ride(editId); }
@@ -444,11 +465,16 @@ async function ride(id) {
   let r; try { r = await api(`/api/rt/rides/${id}`); } catch (e) { m.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
   const mine = r.attendees.find(a => a.id === ME.id); const org = r.organizer === ME.id;
   const buddies = org ? (await api("/api/rt/buddies")).buddies.filter(b => b.relationship === "buddy" && !r.attendees.some(a => a.id === b.id)) : [];
+  const departed = r.depart_at ? new Date(r.depart_at).toLocaleString([], {dateStyle: "medium", timeStyle: "short"}) : null;
   m.innerHTML = `<div class="card"><h3>${esc(r.title)} <span class="pill">${esc(r.ride_type)}</span></h3><p class="mut">${esc(r.date)} · meet at ${esc(r.meetup.label)} · ${dist(r.group_route.km)} group route
-    ${r.destination ? " · ends at " + esc(r.destination.label) : " · loop"}</p>${r.ride_type_note ? `<p class="mut">${esc(r.ride_type_note)}</p>` : ""}
+    ${r.destination ? " · ends at " + esc(r.destination.label) : " · loop"}${departed ? " · departs " + esc(departed) : ""}</p>${r.ride_type_note ? `<p class="mut">${esc(r.ride_type_note)}</p>` : ""}
     <div id="map"></div><p class="mut">Orange: group route (everyone sees this). Green: your own approach and return, from your home; only you see these.</p>
     ${r.my_legs.note ? `<p class="mut">${esc(r.my_legs.note)}</p>` : `<p class="mut">Your approach ${dist(r.my_legs.approach.km)}, return ${dist(r.my_legs.return.km)}.</p>`}
     <div class="row"><a href="/api/rt/rides/${id}/gpx" download><button>Group GPX</button></a><a href="/api/rt/rides/${id}/gpx?personal=1" download><button class="p">My GPX (with my legs)</button></a></div></div>
+    ${r.group_route.forecast ? `<div class="card"><h4>Weather forecast</h4>
+      ${r.group_route.forecast.map(forecastRow).join("")}
+      ${r.my_legs.approach && r.my_legs.approach.forecast ? `<p class="mut">Your approach / return</p>${r.my_legs.approach.forecast.map(forecastRow).join("")}${r.my_legs.return.forecast.map(forecastRow).join("")}` : ""}
+      <p class="mut">Forecast, not a guarantee — always check conditions before you ride.</p></div>` : ""}
     <div class="card"><h4>Your RSVP</h4><div class="row">${["yes", "maybe", "no"].map(x => `<button data-rs="${x}" class="${mine && mine.rsvp === x ? "p" : ""}">${x}</button>`).join("")}</div></div>
     <div class="card"><h4>Running late?</h4><p class="mut">Driving time from YOUR location to each stop, in order — nobody else's position is used or shared. Pick whichever you can still reach.</p>
       <div class="row"><input id="clq" placeholder="Search your current location"><button id="clgo">Search</button><button id="clgeo">Use my location</button></div>
