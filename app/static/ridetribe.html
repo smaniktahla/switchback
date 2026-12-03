@@ -207,6 +207,8 @@ async function newRide(editId) {
   const meetup = {label: "Meetup", point: null};
   const wps = [];                                       // ordered waypoints; one of these may be flagged as the destination
   let destIdx = null, previewReq = 0;
+  const roadLineById = {};                              // id -> geometry, for drawing a checked road's actual line
+  let roadLineLayer = null;
   if (editing) {
     Object.assign(meetup, editing.meetup);
     wps.push(...editing.stops.map(s => ({point: s.point, label: s.label})));
@@ -229,8 +231,16 @@ async function newRide(editId) {
   const upd = () => { const t = rt[$("#ty").value]; $("#roadsbox").hidden = !t.roads; $("#tn").textContent = t.note || ""; };
   $("#ty").onchange = () => { upd(); saveDraft(); }; upd();
   if (editing && editing.road_details.length) {
-    $("#roads").innerHTML = `<p class="mut">Currently selected</p>` +
+    $("#roads").innerHTML = `<p class="mut">Currently selected — shown highlighted on the map below</p>` +
       editing.road_details.map(rd => `<label style="display:block"><input type="checkbox" style="width:auto" value="${rd.id}" checked> ${esc(rd.name)} ${esc(rd.ref)}</label>`).join("");
+    editing.road_details.forEach(rd => { roadLineById[rd.id] = rd.line; });
+  }
+  $("#roads").addEventListener("change", e => { if (e.target.matches("input[type=checkbox]")) redrawRoadLines(); });
+  function redrawRoadLines() {
+    if (roadLineLayer) { MAP.removeLayer(roadLineLayer); roadLineLayer = null; }
+    const checked = [...$("#roads").querySelectorAll("input:checked")].map(i => +i.value).filter(id => roadLineById[id]);
+    if (checked.length) roadLineLayer = L.layerGroup(checked.map(id =>
+      L.polyline(roadLineById[id].map(p => [p[1], p[0]]), {color: "#4da3ff", weight: 6, opacity: 0.85}))).addTo(MAP);
   }
   if (draft) $("#discard").onclick = () => { clearDraft(); newRide(); };
   if (editing) $("#cancel").onclick = () => ride(editId);
@@ -324,7 +334,7 @@ async function newRide(editId) {
     else if (!meetup.point) setMeetup([e.latlng.lng, e.latlng.lat], "dropped pin", true);
     else addWaypoint([e.latlng.lng, e.latlng.lat], `Waypoint ${wps.length + 1}`);
   });
-  renderWps(); redrawWpMarkers();
+  renderWps(); redrawWpMarkers(); redrawRoadLines();
   if (meetup.point) setMeetup(meetup.point, meetup.label); else preview();
 
   $("#near").onchange = () => { nearPick = places()[+$("#near").value] || null; };
@@ -335,9 +345,10 @@ async function newRide(editId) {
     // keep roads already ticked, so searching near a second waypoint doesn't drop them
     const kept = [...$("#roads").querySelectorAll("input:checked")].map(i => i.parentElement);
     const ids = new Set(kept.map(l => +l.querySelector("input").value));
-    $("#roads").innerHTML = `<p class="mut">Near ${esc(placeName(at))}</p>` + (d.roads.length ? d.roads.filter(r => !ids.has(r.id)).map(r => `<label style="display:block"><input type="checkbox" style="width:auto" value="${r.id}"> ${esc(r.name)} ${esc(r.ref)} · score ${r.score} · ${dist(r.length_km)} · ${dist(r.km_away)} away <span class="mut">${esc(r.where)}</span></label>`).join("")
+    d.roads.forEach(r => { roadLineById[r.id] = r.line; });
+    $("#roads").innerHTML = `<p class="mut">Near ${esc(placeName(at))} — check a road to highlight it on the map</p>` + (d.roads.length ? d.roads.filter(r => !ids.has(r.id)).map(r => `<label style="display:block"><input type="checkbox" style="width:auto" value="${r.id}"> ${esc(r.name)} ${esc(r.ref)} · score ${r.score} · ${dist(r.length_km)} · ${dist(r.km_away)} away <span class="mut">${esc(r.where)}</span></label>`).join("")
       : `<p class="mut">No ranked roads within that distance.</p>`);
-    $("#roads").prepend(...kept); } catch (e) { flash($("#m"), e.message); } };
+    $("#roads").prepend(...kept); redrawRoadLines(); } catch (e) { flash($("#m"), e.message); } };
   $("#mk").onclick = async () => { try {
     if (!meetup.point) return flash($("#m"), "Set a meetup point first.");
     const stops = wps.filter((w, i) => w.point && i !== destIdx).map(w => ({label: w.label, point: w.point}));

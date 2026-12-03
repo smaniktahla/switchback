@@ -71,7 +71,10 @@ def test_update_changes_itinerary_fields(rt):
     assert st == 200
     rid = created["id"]
     st, v = r["alice"].get(f"/api/rt/rides/{rid}")
-    assert st == 200 and v["roads"] == [ROAD_ID] and v["road_details"] == [{"id": ROAD_ID, "name": "Mockingfern Bend", "ref": ""}]
+    assert st == 200 and v["roads"] == [ROAD_ID]
+    assert len(v["road_details"]) == 1
+    rd = v["road_details"][0]
+    assert rd["id"] == ROAD_ID and rd["name"] == "Mockingfern Bend" and rd["ref"] == "" and len(rd["line"]) >= 2
 
     st, updated = r["alice"].post("/api/rt/rides/update", {"ride": rid, "title": "Twisty day (moved)",
                                                               "meetup": {"point": MEETUP2, "label": "New meetup"},
