@@ -26,7 +26,7 @@ label{color:var(--mut);font-size:.85rem}.row{display:flex;gap:.5rem;align-items:
 #map{height:320px;border-radius:10px;margin:.5rem 0}#homemap{height:220px;border-radius:10px;margin:.5rem 0}.err{color:var(--bad)}.okc{color:var(--ok)}
 </style></head><body>
 <header><b>RideTribe</b><small class="mut">on Switchback</small><span id="who"></span></header>
-<nav id="tabs" hidden><button data-t="rides" class="p">Rides</button><button data-t="tribe">Tribe</button><button data-t="discover">Discover</button><button data-t="profile">Me</button></nav>
+<nav id="tabs" hidden><button data-t="rides" class="p">Rides</button><button data-t="open">Open rides</button><button data-t="tribe">Tribe</button><button data-t="discover">Discover</button><button data-t="profile">Me</button></nav>
 <main id="main"></main>
 <script src="/static/vendor/leaflet.js"></script>
 <script>
@@ -66,7 +66,7 @@ function login(st) {
   if ($("#su")) $("#su").onclick = async () => { try { await api("/api/rt/signup", creds()); location.reload(); } catch (e) { flash($("#m"), e.message); } };
 }
 document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => show(b.dataset.t));
-function show(t) { TAB = t; document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("p", b.dataset.t === t)); ({rides, tribe, discover, profile})[t](); }
+function show(t) { TAB = t; document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("p", b.dataset.t === t)); ({rides, open: openRides, tribe, discover, profile})[t](); }
 
 function riderCard(v, actions = "") {
   const bikes = v.bikes.map(b => `<span class="pill">${esc(b.category)}${b.make_model ? " · " + esc(b.make_model) : ""}</span>`).join("");
@@ -204,6 +204,22 @@ async function deleteRide(id, title, onDone) {
     try { await api("/api/rt/rides/delete", {ride: id, confirm_title: typed}); onDone(); }
     catch (e2) { alert(e2.message); }
   }
+}
+
+function slotsLabel(slots) { return slots.max == null ? `${slots.filled} riding` : `${slots.filled}/${slots.max} riders`; }
+
+async function openRides() {
+  const d = await api("/api/rt/rides/open"); const m = $("#main");
+  m.innerHTML = `<h3>Open rides</h3><p class="mut">Rides any registered rider can see and ask to join — not your buddies-only rides, and not visible to anyone who isn't signed in.</p>` +
+    (d.rides.length ? d.rides.map(r => `<div class="card" data-r="${r.id}" style="cursor:pointer"><b>${esc(r.title)}</b> <span class="pill">${esc(r.ride_type)}</span>
+      <span class="mut">${esc(r.date)}</span><div class="mut">by ${esc(r.organizer_name)} · meet at ${esc(r.meetup_label)} · ${slotsLabel(r.slots)}</div>
+      <div class="row">${r.mine ? `<span class="mut">You're on this ride</span>` : r.pending ? `<span class="mut">Request pending</span>` :
+        r.slots.available === 0 ? `<span class="mut">Full</span>` : `<button class="p" data-join="${r.id}" style="flex:0 0 auto">${r.require_approval ? "Request to join" : "Join"}</button>`}</div></div>`).join("")
+      : `<p class="mut">No open rides right now.</p>`);
+  m.querySelectorAll("[data-r]").forEach(c => c.onclick = () => ride(+c.dataset.r));
+  m.querySelectorAll("[data-join]").forEach(b => b.onclick = async e => { e.stopPropagation();
+    try { const res = await api("/api/rt/rides/join", {ride: +b.dataset.join}); if (res.status === "joined") ride(+b.dataset.join); else openRides(); }
+    catch (e2) { alert(e2.message); } });
 }
 
 async function geocode(q) {
@@ -495,7 +511,17 @@ async function ride(id) {
     <div class="card"><h4>Ride guidelines</h4><p class="mut">Suggestions for the group, not binding on anyone.</p>
       <div id="gdl">${r.guidelines.length ? r.guidelines.map(g => `<div class="row"><span>${esc(g.text)}</span>${org ? `<button data-gdlrm="${g.id}" style="flex:0 0 auto">Remove</button>` : ""}</div>`).join("") : `<p class="mut">None yet.</p>`}</div>
       ${org ? `<div class="row"><input id="gdltext" placeholder="Add a guideline"><button id="gdladd" style="flex:0 0 auto">Add</button></div><div class="chips" id="gdlpresets"></div>` : ""}</div>
-    <div class="card"><h4>Your RSVP</h4><div class="row">${["yes", "maybe", "no"].map(x => `<button data-rs="${x}" class="${mine && mine.rsvp === x ? "p" : ""}">${x}</button>`).join("")}</div></div>
+    ${r.mine ? `<div class="card"><h4>Your RSVP</h4><div class="row">${["yes", "maybe", "no"].map(x => `<button data-rs="${x}" class="${mine && mine.rsvp === x ? "p" : ""}">${x}</button>`).join("")}</div></div>`
+      : r.visibility === "open" ? `<div class="card"><h4>Join this ride</h4><p class="mut">${esc(slotsLabel(r.slots))}</p>
+          ${r.pending ? `<p class="mut">Your request is waiting on the organizer.</p>`
+            : r.slots.available === 0 ? `<p class="mut">This ride is full.</p>`
+            : `<button class="p" id="joinbtn">${r.require_approval ? "Request to join" : "Join ride"}</button>`}</div>` : ""}
+    ${org ? `<div class="card"><h4>Ride settings</h4>
+      <label><input type="checkbox" id="rsopen" style="width:auto" ${r.visibility === "open" ? "checked" : ""}> Open to any registered rider (not just your buddies)</label>
+      <label>Max riders (optional)</label><input id="rsmax" type="number" min="1" value="${r.slots.max ?? ""}">
+      <label><input type="checkbox" id="rsappr" style="width:auto" ${r.require_approval ? "checked" : ""}> Manually approve all new riders?</label>
+      <button class="p" id="rssave">Save</button><div id="rsm"></div></div>` : ""}
+    ${org && r.visibility === "open" && r.require_approval ? `<div class="card"><h4>Join requests</h4><div id="reqs"><p class="mut">Loading…</p></div></div>` : ""}
     <div class="card"><h4>Running late?</h4><p class="mut">Driving time from YOUR location to each stop, in order — nobody else's position is used or shared. Pick whichever you can still reach.</p>
       <div class="row"><input id="clq" placeholder="Search your current location"><button id="clgo">Search</button><button id="clgeo">Use my location</button></div>
       <div id="catchup"></div></div>
@@ -508,7 +534,21 @@ async function ride(id) {
   m.querySelectorAll("[data-rs]").forEach(b => b.onclick = async () => { await api("/api/rt/rides/rsvp", {ride: id, rsvp: b.dataset.rs}); ride(id); });
   m.querySelectorAll("[data-inv]").forEach(b => b.onclick = async () => { await api("/api/rt/rides/invite", {ride: id, id: +b.dataset.inv}); ride(id); });
   $("#back").onclick = () => { history.replaceState(null, "", location.pathname); show("rides"); };
+  if ($("#joinbtn")) $("#joinbtn").onclick = async () => { try { await api("/api/rt/rides/join", {ride: id}); ride(id); } catch (e) { alert(e.message); } };
   if (org) {
+    $("#rssave").onclick = async () => { try {
+      await api("/api/rt/rides/update", {ride: id, visibility: $("#rsopen").checked ? "open" : "private",
+        max_riders: $("#rsmax").value ? +$("#rsmax").value : null, require_approval: $("#rsappr").checked});
+      ride(id); } catch (e) { flash($("#rsm"), e.message); } };
+    if ($("#reqs")) (async () => {
+      const reqs = (await api(`/api/rt/rides/${id}/requests`)).requests;
+      $("#reqs").innerHTML = reqs.length ? reqs.map(v => `<div class="row"><span><b>${esc(v.display_name)}</b> <span class="mut">@${esc(v.username)}</span>
+        ${v.styles.map(s => `<span class="pill">${esc(s)}</span>`).join("")}${v.bikes.map(b => `<span class="pill">${esc(b.category)}</span>`).join("")}</span>
+        <button data-apr="${v.id}" style="flex:0 0 auto">Approve</button><button data-dcl="${v.id}" style="flex:0 0 auto">Decline</button></div>`).join("")
+        : `<p class="mut">No pending requests.</p>`;
+      $("#reqs").querySelectorAll("[data-apr]").forEach(b => b.onclick = async () => { try { await api("/api/rt/rides/requests/approve", {ride: id, id: +b.dataset.apr}); ride(id); } catch (e) { alert(e.message); } });
+      $("#reqs").querySelectorAll("[data-dcl]").forEach(b => b.onclick = async () => { await api("/api/rt/rides/requests/decline", {ride: id, id: +b.dataset.dcl}); ride(id); });
+    })();
     $("[data-editride]").onclick = () => newRide(id);
     $("[data-delride]").onclick = () => deleteRide(id, r.title, () => { history.replaceState(null, "", location.pathname); show("rides"); });
     m.querySelectorAll("[data-gdlrm]").forEach(b => b.onclick = async () => { await api("/api/rt/rides/guidelines/delete", {ride: id, id: +b.dataset.gdlrm}); ride(id); });

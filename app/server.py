@@ -481,6 +481,8 @@ def rt_get(h, path, qs):
         return {"buddies": RT.buddies(u["id"])}
     if parts == ["rides"]:
         return {"rides": RT.my_rides(u["id"])}
+    if parts == ["rides", "open"]:
+        return {"rides": RT.open_rides(u["id"])}
     if len(parts) == 2 and parts[0] == "rides":
         # ?route=0: skip route/forecast computation (editing only needs the saved fields, and this keeps the
         # edit form reachable even for a ride whose route currently fails to compute, e.g. a waypoint GraphHopper
@@ -488,6 +490,8 @@ def rt_get(h, path, qs):
         return RT.ride_view(u["id"], int(parts[1]), with_route=qs.get("route") != "0")
     if len(parts) == 3 and parts[0] == "rides" and parts[2] == "equipment":
         return RT.equipment_view(u["id"], int(parts[1]))
+    if len(parts) == 3 and parts[0] == "rides" and parts[2] == "requests":
+        return {"requests": RT.join_requests(u["id"], int(parts[1]))}
     if parts == ["roads"]:
         return RT.suggest_roads([qs.get("lon"), qs.get("lat")], qs.get("max_km", 60))
     if parts == ["meta"]:
@@ -533,6 +537,12 @@ def rt_post(h, p, req, u):
         return RT.rsvp(me, int(req["ride"]), req.get("rsvp"))
     if p == "/api/rt/rides/catchup":
         return RT.catchup(me, int(req["ride"]), req.get("point"))
+    if p == "/api/rt/rides/join":
+        return RT.request_join(me, int(req["ride"]))
+    if p == "/api/rt/rides/requests/approve":
+        return RT.approve_request(me, int(req["ride"]), int(req["id"]))
+    if p == "/api/rt/rides/requests/decline":
+        RT.decline_request(me, int(req["ride"]), int(req["id"])); return {"ok": True}
     if p == "/api/rt/rides/guidelines":
         return RT.add_guideline(me, int(req["ride"]), req.get("text", ""))
     if p == "/api/rt/rides/guidelines/delete":
