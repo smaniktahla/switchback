@@ -35,7 +35,7 @@ def fake_gh(a, b, prof="car"):
 def fake_forecast_ok(lat, lon, when, timeout=10):
     """Deterministic synthetic forecast: value depends on both location and time, so MVP-A is actually checked."""
     return {"available": True, "provider": "synthetic-test", "sampled_at": None,
-            "temperature_c": round(lat + (when % 10000) / 1000, 2), "precipitation_mm": 0, "precipitation_probability_pct": 0,
+            "temperature_c": round(lat + (when % 10000) / 1000, 2), "weather_code": 1, "precipitation_mm": 0, "precipitation_probability_pct": 0,
             "wind_kmh": 10, "gusts_kmh": 15, "visibility_m": 10000, "alerts": [], "alerts_note": None,
             "confidence": {"method": "exact", "time_delta_seconds": 0}}
 
