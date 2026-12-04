@@ -289,12 +289,12 @@ async function rides() {
 // title, so only THEN do we ask for it — no need to know attendee count ahead of time.
 async function deleteRide(id, title, onDone) {
   if (!confirm(`Delete "${title}"? This cannot be undone.`)) return;
-  try { await api("/api/rt/rides/delete", {ride: id}); onDone(); }
+  try { await api("/api/rt/rides/delete", {ride: id}); refreshRideTabVisibility(); onDone(); }
   catch (e) {
     if (!/exact ride title/i.test(e.message)) return alert(e.message);
     const typed = prompt(`${e.message}\n\nTitle:`);
     if (typed === null) return;
-    try { await api("/api/rt/rides/delete", {ride: id, confirm_title: typed}); onDone(); }
+    try { await api("/api/rt/rides/delete", {ride: id, confirm_title: typed}); refreshRideTabVisibility(); onDone(); }
     catch (e2) { alert(e2.message); }
   }
 }
@@ -374,14 +374,18 @@ function openAvatarCropper(src) {
   });
 }
 
-// <input type="datetime-local"> has no timezone of its own; treat its value as the browser's local time
-// and convert to/from the UTC ISO timestamp the server stores, so "9am" means 9am where the rider is.
+// Departure is a time-only field -- the date it happens on is the ride's own Date field above it, not a second,
+// redundant date to fill in here. Neither has a timezone of its own; treat them as the browser's local time and
+// convert to/from the UTC ISO timestamp the server stores, so "9am" means 9am where the rider is.
 function departToInput(iso) {
   if (!iso) return "";
   const d = new Date(iso), pad = n => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
-function departFromInput(v) { return v ? new Date(v).toISOString() : null; }
+function departFromInput(timeStr, dateStr) {
+  if (!timeStr) return null;
+  return new Date(`${dateStr || todayLocal()}T${timeStr}`).toISOString();
+}
 function forecastRow(s) {
   const when = new Date(s.eta).toLocaleString([], {dateStyle: "short", timeStyle: "short"});
   if (!s.available) return `<div class="row listrow"><span>${esc(s.label)}</span><span class="mut">${when}</span><span class="mut">forecast unavailable${s.reason ? ": " + esc(s.reason) : ""}</span></div>`;
@@ -430,7 +434,7 @@ async function newRide(editId) {
     ${draft ? `<p class="mut">Restored your unsaved draft from ${new Date(draft.saved).toLocaleString()}. <button id="discard" style="flex:0 0 auto">Discard draft, start over</button></p>` : ""}
     <label>Title</label><input id="t" value="${editing ? esc(editing.title) : draft ? esc(draft.t) : "Sunday twisties"}">
     <div class="row"><div><label>Type</label><select id="ty">${Object.entries(rt).map(([k, v]) => `<option value="${k}" ${(editing ? editing.ride_type === k : draft && draft.ty === k) ? "selected" : ""}>${esc(v.label)}</option>`).join("")}</select></div><div><label>Date</label><input id="dt" type="date" value="${editing ? esc(editing.date) : draft ? esc(draft.dt) : ""}"></div></div>
-    <label>Departure (your local time; optional — enables a weather forecast for the ride)</label><input id="da" type="datetime-local" value="${editing ? departToInput(editing.depart_at) : draft ? esc(draft.da || "") : ""}">
+    <label>Departure time (your local time, on the Date above; optional — enables a weather forecast for the ride)</label><input id="da" type="time" value="${editing ? departToInput(editing.depart_at) : draft ? esc(draft.da || "") : ""}">
     <p class="mut">Weather forecasts are only available up to about 16 days ahead; a ride further out than that will show no forecast until it's closer.</p>
     <p class="mut" id="tn"></p>
     <h4>Ride start / meetup (shared with invited riders)</h4>
@@ -637,13 +641,13 @@ async function newRide(editId) {
     const stops = wps.filter(w => w.point && w !== destWp).map(w => w.roadId != null
       ? {label: w.label, point: w.point, road_id: w.roadId, road_end: w.roadEnd}
       : {label: w.label, point: w.point});
-    const body = {title: $("#t").value, ride_type: $("#ty").value, date: $("#dt").value, depart_at: departFromInput($("#da").value),
+    const body = {title: $("#t").value, ride_type: $("#ty").value, date: $("#dt").value, depart_at: departFromInput($("#da").value, $("#dt").value),
                   meetup: {label: meetup.label, point: meetup.point}, stops,
                   roads: [...$("#roads").querySelectorAll("input:checked")].map(i => ({id: +i.value, flip: !!roadFlip[+i.value]})),
                   destination: (destWp && destWp.point) ? {label: destWp.label || "Destination", point: destWp.point} : null,
                   out_and_back: $("#outback").checked};
-    if (editing) { await api("/api/rt/rides/update", {ride: editId, ...body}); ride(editId); }
-    else { const r = await api("/api/rt/rides", body); clearDraft(); ride(r.id); }
+    if (editing) { await api("/api/rt/rides/update", {ride: editId, ...body}); refreshRideTabVisibility(); ride(editId); }
+    else { const r = await api("/api/rt/rides", body); clearDraft(); refreshRideTabVisibility(); ride(r.id); }
   } catch (e) { flash($("#m"), e.message); } };
 }
 
@@ -875,7 +879,7 @@ async function ride(id) {
     <p class="mut">Not yet in this slice: ${r.deferred.join(", ")}. ${esc(coverage(r.coverage))}</p>
     <div class="row">${org ? `<button data-editride style="flex:0 0 auto">Edit</button><button data-delride style="flex:0 0 auto">Delete</button>` : ""}<button id="back" style="flex:0 0 auto">Back</button></div>`;
   equipment($("#equipment"), r, mine, org);
-  m.querySelectorAll("[data-rs]").forEach(b => b.onclick = async () => { await api("/api/rt/rides/rsvp", {ride: id, rsvp: b.dataset.rs}); ride(id); });
+  m.querySelectorAll("[data-rs]").forEach(b => b.onclick = async () => { await api("/api/rt/rides/rsvp", {ride: id, rsvp: b.dataset.rs}); refreshRideTabVisibility(); ride(id); });
   m.querySelectorAll("[data-inv]").forEach(b => b.onclick = async () => { await api("/api/rt/rides/invite", {ride: id, id: +b.dataset.inv}); ride(id); });
   $("#back").onclick = () => { history.replaceState(null, "", location.pathname); show("rides"); };
   if ($("#joinbtn")) $("#joinbtn").onclick = async () => { try { await api("/api/rt/rides/join", {ride: id}); ride(id); } catch (e) { alert(e.message); } };
