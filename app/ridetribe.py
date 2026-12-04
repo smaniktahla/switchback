@@ -67,6 +67,16 @@ def _pt(v, what):
     return [round(lon, 6), round(lat, 6)]
 
 
+def _normalize_roads(raw):
+    """A chosen road is {"id", "flip"}: flip asks build() to use the road's other end as the entry point than
+    its own auto-pick (nearest end by real routing distance) would choose. Also accepts a plain list of ids --
+    both a simpler client payload and the shape every ride stored before this existed -- defaulting flip=False."""
+    out = []
+    for x in (raw or []):
+        out.append({"id": int(x["id"]), "flip": bool(x.get("flip"))} if isinstance(x, dict) else {"id": int(x), "flip": False})
+    return out[:12]
+
+
 def _hav_km(a, b):
     la1, la2 = math.radians(a[1]), math.radians(b[1]); dl = math.radians(b[0] - a[0]); dp = la2 - la1
     h = math.sin(dp / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin(dl / 2) ** 2
@@ -475,11 +485,11 @@ class Tribe:
         stops = [{"point": _pt(s.get("point"), "Stop"), "label": str(s.get("label", "Stop"))[:60]} for s in (stops_in or [])][:10]
         dest_in = get("destination", json.loads(existing["destination"]) if existing and existing["destination"] else None)
         dest = {"point": _pt(dest_in.get("point"), "Destination"), "label": str(dest_in.get("label", "Destination"))[:60]} if dest_in else None
-        roads = [int(x) for x in (get("roads", json.loads(existing["roads"]) if existing else []) or [])][:12]
+        roads = _normalize_roads(get("roads", json.loads(existing["roads"]) if existing else []))
         if roads and not RIDE_TYPES[rtype]["roads"]:
             raise ApiError(400, f"{RIDE_TYPES[rtype]['label']} rides do not use chosen roads.")
         ids = {c["id"] for c in self.cands(uid)}
-        if any(r not in ids for r in roads):
+        if any(e["id"] not in ids for e in roads):
             raise ApiError(400, "Unknown road.")
         depart_at = _parse_depart_at(get("depart_at", existing["depart_at"] if existing else None))
         ride_date = str(get("date", existing["ride_date"] if existing else ""))[:20]
@@ -672,10 +682,11 @@ class Tribe:
 
     def _group_route(self, r, user):
         meetup = json.loads(r["meetup"]); dest = json.loads(r["destination"]) if r["destination"] else None
-        stops = json.loads(r["stops"]); roads = json.loads(r["roads"]); rt = RIDE_TYPES[r["ride_type"]]
+        stops = json.loads(r["stops"]); roads = _normalize_roads(json.loads(r["roads"])); rt = RIDE_TYPES[r["ride_type"]]
         end = (dest or meetup)["point"]
         if roads:
-            req = {"start": meetup["point"], "end": end, "loop": dest is None, "segments": [{"id": x} for x in roads], "connectors": rt["connectors"]}
+            req = {"start": meetup["point"], "end": end, "loop": dest is None,
+                   "segments": [{"id": e["id"], "flip": e["flip"]} for e in roads], "connectors": rt["connectors"]}
             route = self.build(req, user)
         else:
             pts, km, secs_total, parts = [meetup["point"]], 0.0, 0.0, []
@@ -712,9 +723,10 @@ class Tribe:
         deferred = ["fuel stops"]
         if depart_at_epoch is None:
             deferred.append("timed-route weather (set a departure time on the ride to enable)")
-        roads = json.loads(r["roads"])
+        roads = _normalize_roads(json.loads(r["roads"]))
         by_id = {c["id"]: c for c in self.cands(r["organizer"])}   # roads were validated against the ORGANIZER's candidates at save time
-        road_details = [{"id": rid_, "name": by_id[rid_]["name"], "ref": by_id[rid_].get("ref", ""), "line": by_id[rid_]["line"]} for rid_ in roads if rid_ in by_id]
+        road_details = [{"id": e["id"], "flip": e["flip"], "name": by_id[e["id"]]["name"], "ref": by_id[e["id"]].get("ref", ""), "line": by_id[e["id"]]["line"]}
+                         for e in roads if e["id"] in by_id]
         out = {"id": r["id"], "title": r["title"], "ride_type": r["ride_type"], "ride_type_note": RIDE_TYPES[r["ride_type"]].get("note"),
                "date": r["ride_date"], "depart_at": r["depart_at"], "organizer": r["organizer"], "meetup": json.loads(r["meetup"]), "stops": json.loads(r["stops"]),
                "roads": roads, "road_details": road_details, "destination": json.loads(r["destination"]) if r["destination"] else None,
