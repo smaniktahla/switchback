@@ -55,6 +55,8 @@ MAX_GUIDELINE_LEN = 140
 VISIBILITIES = ("private", "open")
 MAX_RIDE_SLOTS = 200
 MAX_STOPS = 16   # pairs take two slots each, so this is a bit higher than the old plain-waypoint cap of 10
+MAX_SUGGESTIONS = 20
+MAX_SUGGESTION_LABEL = 60
 
 
 def _pt(v, what):
@@ -184,6 +186,9 @@ class Tribe:
             CREATE INDEX IF NOT EXISTS rt_ride_guidelines_ride ON rt_ride_guidelines(ride_id);
             CREATE TABLE IF NOT EXISTS rt_ride_requests(ride_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
                 created INTEGER NOT NULL, PRIMARY KEY(ride_id, user_id));
+            CREATE TABLE IF NOT EXISTS rt_waypoint_suggestions(id INTEGER PRIMARY KEY AUTOINCREMENT, ride_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL, point TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS rt_waypoint_suggestions_ride ON rt_waypoint_suggestions(ride_id);
 
             CREATE TRIGGER IF NOT EXISTS rt_item_removed AFTER DELETE ON rt_ride_items BEGIN
                 DELETE FROM rt_item_carriers WHERE item_id=OLD.id;
@@ -550,6 +555,50 @@ class Tribe:
             raise ApiError(403, "Only the organizer can do this.")
         return r
 
+    def suggest_waypoint(self, viewer, rid, point, label):
+        """Any attendee who RSVP'd yes or maybe (not just invited, not just able to see an open ride) can propose
+        a waypoint; it goes into a pending queue the organizer reviews, never straight into the real itinerary."""
+        with self.s.lock:
+            self._ride(viewer, rid)
+            row = self.s.one("SELECT rsvp FROM rt_attendees WHERE ride_id=? AND user_id=?", rid, viewer)
+            if not row or row["rsvp"] not in ("yes", "maybe"):
+                raise ApiError(403, "RSVP yes or maybe to suggest a waypoint.")
+            if self.s.one("SELECT COUNT(*) c FROM rt_waypoint_suggestions WHERE ride_id=?", rid)["c"] >= MAX_SUGGESTIONS:
+                raise ApiError(400, f"At most {MAX_SUGGESTIONS} pending suggestions per ride.")
+            pt = _pt(point, "Waypoint")
+            label = str(label or "Suggested stop").strip()[:MAX_SUGGESTION_LABEL]
+            cur = self.s.x("INSERT INTO rt_waypoint_suggestions(ride_id, user_id, point, label, created) VALUES(?,?,?,?,?)",
+                           rid, viewer, json.dumps(pt), label, int(time.time()))
+            return {"id": cur.lastrowid}
+
+    def waypoint_suggestions(self, viewer, rid):
+        self._organizer_ride(viewer, rid)
+        rows = self.s.q("""SELECT s.id, s.point, s.label, COALESCE(NULLIF(p.display_name, ''), u.username) AS suggested_by
+                           FROM rt_waypoint_suggestions s JOIN users u ON u.id=s.user_id
+                           LEFT JOIN rt_profiles p ON p.user_id=s.user_id
+                           WHERE s.ride_id=? ORDER BY s.created""", rid)
+        return [{"id": r["id"], "point": json.loads(r["point"]), "label": r["label"], "suggested_by": r["suggested_by"]} for r in rows]
+
+    def approve_waypoint_suggestion(self, viewer, rid, suggestion_id):
+        with self.s.lock:
+            r = self._organizer_ride(viewer, rid)
+            row = self.s.one("SELECT * FROM rt_waypoint_suggestions WHERE id=? AND ride_id=?", suggestion_id, rid)
+            if not row:
+                raise ApiError(404, "No such suggestion.")
+            stops = json.loads(r["stops"])
+            if len(stops) >= MAX_STOPS:
+                raise ApiError(400, f"At most {MAX_STOPS} waypoints per ride; remove one before approving this.")
+            stops.append({"point": json.loads(row["point"]), "label": row["label"]})
+            self.s.x("UPDATE rt_rides SET stops=? WHERE id=?", json.dumps(stops), rid)
+            self.s.x("DELETE FROM rt_waypoint_suggestions WHERE id=?", suggestion_id)
+        return self.ride_view(viewer, rid)
+
+    def decline_waypoint_suggestion(self, viewer, rid, suggestion_id):
+        with self.s.lock:
+            self._organizer_ride(viewer, rid)
+            self.s.x("DELETE FROM rt_waypoint_suggestions WHERE id=? AND ride_id=?", suggestion_id, rid)
+        return {"ok": True}
+
     def update_ride(self, viewer, rid, req):
         """Full itinerary edit: title, type, date, departure time, meetup, waypoints, destination, roads.
         Attendees and their RSVPs are untouched; this MVP sends no notification of what changed."""
@@ -576,6 +625,7 @@ class Tribe:
             self.s.x("DELETE FROM rt_ride_items WHERE ride_id=?", rid)   # trigger cascades rt_item_carriers
             self.s.x("DELETE FROM rt_ride_guidelines WHERE ride_id=?", rid)
             self.s.x("DELETE FROM rt_ride_requests WHERE ride_id=?", rid)
+            self.s.x("DELETE FROM rt_waypoint_suggestions WHERE ride_id=?", rid)
             self.s.x("DELETE FROM rt_attendees WHERE ride_id=?", rid)
             self.s.x("DELETE FROM rt_rides WHERE id=?", rid)
         return {"ok": True}
