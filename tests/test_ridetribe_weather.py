@@ -27,9 +27,9 @@ DEPART_AT = "2026-12-10T09:00:00Z"
 DEPART_EPOCH = 1765360800.0  # 2026-12-10T09:00:00Z, computed independently for a cross-check
 
 
-def fake_gh(a, b, prof="car"):
+def fake_gh(a, b, prof="car", instructions=False):
     d = math.hypot(b[0] - a[0], b[1] - a[1]) * 100000
-    return [list(a), list(b)], d, d / 20  # 20 m/s ~ 72 km/h, matches test_ridetribe.py's stub
+    return [list(a), list(b)], d, d / 20, None  # 20 m/s ~ 72 km/h, matches test_ridetribe.py's stub
 
 
 def fake_forecast_ok(lat, lon, when, timeout=10):

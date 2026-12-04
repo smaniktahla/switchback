@@ -118,8 +118,11 @@ def hav_m(a, b):
     return 2 * 6371008.8 * math.asin(math.sqrt(h))
 
 
-def gh_route(a, b, profile="car"):
-    body = json.dumps({"profile": profile, "points": [a, b], "points_encoded": False, "instructions": False}).encode()
+def gh_route(a, b, profile="car", instructions=False):
+    """instructions=True also asks GraphHopper for its own turn-by-turn maneuvers (text, distance, sign, the
+    point-index range each one covers) -- used only where RideTribe actually shows them (nav steps), not every
+    caller, since computing them costs GraphHopper a little extra work for no benefit elsewhere."""
+    body = json.dumps({"profile": profile, "points": [a, b], "points_encoded": False, "instructions": instructions}).encode()
     req = urllib.request.Request(GH + "/route", body, {"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
@@ -129,7 +132,7 @@ def gh_route(a, b, profile="car"):
         raise RuntimeError(msg)
     except Exception as e:
         raise RuntimeError(f"GraphHopper unreachable at {GH}: {e}")
-    return p["points"]["coordinates"], p["distance"], p["time"] / 1000
+    return p["points"]["coordinates"], p["distance"], p["time"] / 1000, (p.get("instructions") if instructions else None)
 
 
 def _auto_reverse(cur, line, prof):
@@ -141,8 +144,8 @@ def _auto_reverse(cur, line, prof):
     if hav_m(cur, line[0]) <= 30 or hav_m(cur, line[-1]) <= 30:
         return hav_m(cur, line[-1]) < hav_m(cur, line[0])
     try:
-        _, d_fwd, _ = gh_route(cur, line[0], prof)
-        _, d_rev, _ = gh_route(cur, line[-1], prof)
+        _, d_fwd, _, _ = gh_route(cur, line[0], prof)
+        _, d_rev, _, _ = gh_route(cur, line[-1], prof)
         return d_rev < d_fwd
     except Exception:
         return False   # routing failed; fall back to the road's stored orientation rather than erroring the whole build
@@ -182,7 +185,7 @@ def trace_leg(a, b):
     if key not in _TRACE_CACHE:
         if len(_TRACE_CACHE) > 500:
             _TRACE_CACHE.clear()
-        co, d, _t = gh_route(a, b, "car"); _TRACE_CACHE[key] = ([c[:2] for c in co], d)
+        co, d, _t, _ = gh_route(a, b, "car"); _TRACE_CACHE[key] = ([c[:2] for c in co], d)
     return _TRACE_CACHE[key]
 
 
@@ -226,7 +229,7 @@ def build(req, user):
         if joined:
             add("along", f"along {c['name']}", joined[0], joined[1], secs=joined[1] / mps, idx=n)
         elif hav_m(cur, line[0]) > 30:
-            co, d, t = gh_route(cur, line[0], prof)
+            co, d, t, _ = gh_route(cur, line[0], prof)
             add("connector", f"to {c['name']}", co, d, t, idx=n)
         d = sum(hav_m(a, b) for a, b in zip(line, line[1:]))
         add("segment", f"{c['name']} {c['ref']}".strip(), line, d, secs=d / mps, idx=n)
@@ -239,7 +242,7 @@ def build(req, user):
             cur = xl[-1]
         prev_c = c
     if end and hav_m(cur, end) > 30:
-        co, d, t = gh_route(cur, end, prof)
+        co, d, t, _ = gh_route(cur, end, prof)
         add("connector", "to finish", co, d, t)
     return {"points": pts, "parts": parts, "minutes": round(sum(p["secs"] for p in parts) / 60), "km": round(sum(p["km"] for p in parts), 1),
             "connector_km": round(sum(p["km"] for p in parts if p["kind"] == "connector"), 1),
@@ -503,7 +506,7 @@ RIDER_INVITES = RIDETRIBE and os.environ.get("RIDETRIBE_RIDER_INVITES") == "1"  
 RT = None
 if RIDETRIBE:
     from ridetribe import Tribe  # noqa: E402
-    RT = Tribe(STORE, lambda req, user: build(req, user), lambda a, b, prof="car": gh_route(a, b, prof), lambda route, name: gpx(route, name),
+    RT = Tribe(STORE, lambda req, user: build(req, user), lambda a, b, prof="car", instructions=False: gh_route(a, b, prof, instructions), lambda route, name: gpx(route, name),
                lambda uid=None: DATA["candidates"] + (STORE.roads_for(uid) if uid else []))
 
 
