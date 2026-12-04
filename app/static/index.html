@@ -340,7 +340,7 @@ async function download() {
 function setStart(lon, lat, label) {
   if (!label) $("q").value = "";   // a dropped pin has no address: do not leave an old address in the box
   start = [lon, lat]; if (startMarker) map.removeLayer(startMarker);
-  startMarker = L.marker([lat, lon], {draggable:true}).addTo(map).bindTooltip("Start / finish");
+  startMarker = L.marker([lat, lon], {draggable:true, icon: L.divIcon({html:"📍", className:"", iconSize:[24,24], iconAnchor:[12,22]})}).addTo(map).bindTooltip("Start / finish");
   startMarker.on("dragend", () => { const p = startMarker.getLatLng(); setStart(p.lng, p.lat); });
   startLabel = label || ""; $("startlbl").textContent = "Start: " + (label || `dropped pin (${lat.toFixed(4)}, ${lon.toFixed(4)})`);
   suggestIdx = 0; $("sugg").style.display = "none"; setCenter(lon, lat);
