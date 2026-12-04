@@ -48,12 +48,14 @@ def rt():
     spec = importlib.util.spec_from_file_location("server_rt_weather_under_test", APP / "server.py"); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
     m.gh_route = fake_gh
     rt_mod = sys.modules["ridetribe"]
-    rt_mod.weather.forecast = fake_forecast_ok
+    real_forecast = rt_mod.weather.forecast   # switchback.weather is a regular singleton import, shared process-wide;
+    rt_mod.weather.forecast = fake_forecast_ok  # restore it so this stub doesn't leak into test files that run after this one
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), m.H); threading.Thread(target=httpd.serve_forever, daemon=True).start()
     port = httpd.server_address[1]
     alice = Client(port); st, _ = alice.post("/api/rt/signup", {"username": "alice", "password": PW}); assert st == 200
     alice.post("/api/rt/profile", {"display_name": "Alice", "home": {"point": HOME_A, "label": "Home"}})
     yield m, rt_mod, alice
+    rt_mod.weather.forecast = real_forecast
     httpd.shutdown()
 
 

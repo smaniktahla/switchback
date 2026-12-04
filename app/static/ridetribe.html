@@ -313,6 +313,7 @@ async function newRide(editId) {
     <label>Title</label><input id="t" value="${editing ? esc(editing.title) : draft ? esc(draft.t) : "Sunday twisties"}">
     <div class="row"><div><label>Type</label><select id="ty">${Object.entries(rt).map(([k, v]) => `<option value="${k}" ${(editing ? editing.ride_type === k : draft && draft.ty === k) ? "selected" : ""}>${esc(v.label)}</option>`).join("")}</select></div><div><label>Date</label><input id="dt" type="date" value="${editing ? esc(editing.date) : draft ? esc(draft.dt) : ""}"></div></div>
     <label>Departure (your local time; optional — enables a weather forecast for the ride)</label><input id="da" type="datetime-local" value="${editing ? departToInput(editing.depart_at) : draft ? esc(draft.da || "") : ""}">
+    <p class="mut">Weather forecasts are only available up to about 16 days ahead; a ride further out than that will show no forecast until it's closer.</p>
     <p class="mut" id="tn"></p>
     <h4>Ride start / meetup (shared with invited riders)</h4>
     <div class="row place"><input id="mq" placeholder="Search address or place"><button id="mgo">Search</button><button id="mgeo">Use my location</button></div>

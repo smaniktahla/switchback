@@ -58,6 +58,8 @@ def _fetch(lat, lon, when, timeout=10):
             data = json.load(r)
     except urllib.error.HTTPError as e:
         msg = json.load(e).get("reason", str(e)) if e.fp else str(e)
+        if "start_date" in msg and "out of allowed range" in msg:
+            raise RuntimeError("This date is too far out — forecasts are only available up to about 16 days ahead. Check back closer to the ride.")
         raise RuntimeError(f"Open-Meteo error: {msg}")
     except Exception as e:
         raise RuntimeError(f"Open-Meteo unreachable: {e}")
