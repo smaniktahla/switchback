@@ -48,12 +48,14 @@ def rt():
     spec = importlib.util.spec_from_file_location("server_rt_weather_under_test", APP / "server.py"); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
     m.gh_route = fake_gh
     rt_mod = sys.modules["ridetribe"]
-    rt_mod.weather.forecast = fake_forecast_ok
+    real_forecast = rt_mod.weather.forecast   # switchback.weather is a regular singleton import, shared process-wide;
+    rt_mod.weather.forecast = fake_forecast_ok  # restore it so this stub doesn't leak into test files that run after this one
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), m.H); threading.Thread(target=httpd.serve_forever, daemon=True).start()
     port = httpd.server_address[1]
     alice = Client(port); st, _ = alice.post("/api/rt/signup", {"username": "alice", "password": PW}); assert st == 200
     alice.post("/api/rt/profile", {"display_name": "Alice", "home": {"point": HOME_A, "label": "Home"}})
     yield m, rt_mod, alice
+    rt_mod.weather.forecast = real_forecast
     httpd.shutdown()
 
 
@@ -136,6 +138,26 @@ def test_provider_outage_is_explicit_not_fabricated(rt):
     samples = v["group_route"]["forecast"]
     assert samples and all(s["available"] is False and s["reason"] == "synthetic provider outage" for s in samples)
     assert all("temperature_c" not in s for s in samples)
+
+
+def test_too_far_out_reason_code_reaches_the_api(rt):
+    """The structured reason_code (weather.TooFarOut) must survive ride_view's per-leg forecast samples intact,
+    so the UI can collapse a too-far-out ride to one clean line instead of repeating the message per leg."""
+    m, rt_mod, alice = rt
+    rid = _create_ride(alice, depart_at=DEPART_AT)
+
+    def fake_forecast_too_far(lat, lon, when, timeout=10):
+        return {"available": False, "reason": "This date is too far out — forecasts are only available up to about 16 days ahead. Check back closer to the ride.",
+                "reason_code": "too_far_out", "provider": "synthetic-test", "requested_at": when, "sampled_at": None}
+
+    rt_mod.weather.forecast = fake_forecast_too_far
+    try:
+        st, v = alice.get(f"/api/rt/rides/{rid}")
+    finally:
+        rt_mod.weather.forecast = fake_forecast_ok
+    assert st == 200
+    samples = v["group_route"]["forecast"]
+    assert samples and all(s["reason_code"] == "too_far_out" for s in samples)
 
 
 def test_severe_alert_surfaces_without_any_automatic_ride_change(rt):

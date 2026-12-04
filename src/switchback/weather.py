@@ -24,6 +24,11 @@ _CACHE_TTL = 1800   # seconds; forecast provider refreshes roughly hourly, so th
 _CACHE_MAX = 4000
 
 
+class TooFarOut(RuntimeError):
+    """Raised specifically when the provider rejects a date as beyond its forecast horizon -- distinct from any
+    other failure (outage, bad response) so a caller can show "ride is too far out" rather than a generic error."""
+
+
 def _cache_key(lat, lon, when):
     return (round(lat, 2), round(lon, 2), int(when // 3600))
 
@@ -58,6 +63,8 @@ def _fetch(lat, lon, when, timeout=10):
             data = json.load(r)
     except urllib.error.HTTPError as e:
         msg = json.load(e).get("reason", str(e)) if e.fp else str(e)
+        if "start_date" in msg and "out of allowed range" in msg:
+            raise TooFarOut("This date is too far out — forecasts are only available up to about 16 days ahead. Check back closer to the ride.")
         raise RuntimeError(f"Open-Meteo error: {msg}")
     except Exception as e:
         raise RuntimeError(f"Open-Meteo unreachable: {e}")
@@ -103,6 +110,8 @@ def forecast(lat, lon, when, timeout=10):
         return out
     try:
         result = _fetch(lat, lon, when, timeout)
+    except TooFarOut as e:
+        return {"available": False, "reason": str(e), "reason_code": "too_far_out", "provider": PROVIDER, "requested_at": requested_at, "sampled_at": None}
     except Exception as e:
         return {"available": False, "reason": str(e), "provider": PROVIDER, "requested_at": requested_at, "sampled_at": None}
     if len(_CACHE) > _CACHE_MAX:
