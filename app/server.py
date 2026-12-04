@@ -320,6 +320,16 @@ class H(SimpleHTTPRequestHandler):
                     self.send_response(200); self.send_header("Content-Type", "application/gpx+xml")
                     self.send_header("Content-Disposition", 'attachment; filename="ridetribe-ride.gpx"')
                     self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b); return
+                if path.startswith("/api/rt/riders/") and path.endswith("/avatar"):   # /api/rt/riders/<id>/avatar
+                    u = self.need()
+                    try:
+                        uid2 = int(path.split("/")[4])
+                    except (ValueError, IndexError):
+                        raise ApiError(400, "Bad request.")
+                    b = RT.avatar_bytes(u["id"], uid2)
+                    self.send_response(200); self.send_header("Content-Type", "image/jpeg")
+                    self.send_header("Cache-Control", "private, max-age=86400")
+                    self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b); return
                 try:
                     return ok_json(self, rt_get(self, path, qs))
                 except (ValueError, KeyError, TypeError, IndexError, OverflowError):
@@ -505,6 +515,10 @@ def rt_post(h, p, req, u):
     me = u["id"]
     if p == "/api/rt/profile":
         return RT.set_profile(me, req)
+    if p == "/api/rt/avatar":
+        return RT.set_avatar(me, req.get("image"))
+    if p == "/api/rt/avatar/delete":
+        return RT.clear_avatar(me)
     if p == "/api/rt/bikes":
         return RT.add_bike(me, req)
     if p == "/api/rt/bikes/delete":

@@ -14,9 +14,13 @@ Privacy model (enforced here, on every read and export, never only in the UI):
     viewer's own home, and never include anyone else's home. GPX export follows the same rule.
   * Blocking hides each user from the other everywhere (404, not 403, so existence is not confirmed).
 """
+import base64
+import io
 import json
 import math
 import time
+
+from PIL import Image
 
 from store import ApiError
 from switchback import weather
@@ -30,7 +34,12 @@ RIDE_TYPES = {   # honest capabilities: only twisties uses Switchback's ranked r
     "scenic": {"label": "Relaxed scenic", "roads": False, "connectors": "fast", "note": "No scenic data yet; routed point to point."},
     "adventure": {"label": "Adventure / off-road", "roads": False, "connectors": "fast", "note": "No off-road data; routed on paved roads only."},
 }
-GRANT_FIELDS = ("home", "bike_models")
+GRANT_FIELDS = ("home", "bike_models", "gender")
+MAX_YEARS_RIDING = 80
+MAX_GENDER_LEN = 30
+AVATAR_MAX_DECODED_BYTES = 1_000_000   # client resizes before upload; this is just a backstop, kept well under
+                                        # do_POST's 2MB request-body cap once base64-encoded (~4/3 larger) plus JSON overhead
+AVATAR_DIM = 512
 RSVP = ("invited", "yes", "maybe", "no")
 ITEM_KINDS = ("inflator", "tire_repair", "first_aid", "tools", "jump_starter", "snacks", "water", "charging", "custom")
 CARRIER_STATES = ("offered", "assigned", "confirmed", "declined", "unavailable")
@@ -168,6 +177,15 @@ class Tribe:
             store.db.execute("ALTER TABLE rt_rides ADD COLUMN max_riders INTEGER")
         if "require_approval" not in rt_rides_cols:
             store.db.execute("ALTER TABLE rt_rides ADD COLUMN require_approval INTEGER NOT NULL DEFAULT 0")
+        rt_profiles_cols = {r["name"] for r in store.db.execute("PRAGMA table_info(rt_profiles)")}
+        if "years_riding" not in rt_profiles_cols:
+            store.db.execute("ALTER TABLE rt_profiles ADD COLUMN years_riding INTEGER")
+        if "gender" not in rt_profiles_cols:
+            store.db.execute("ALTER TABLE rt_profiles ADD COLUMN gender TEXT NOT NULL DEFAULT ''")
+        if "avatar" not in rt_profiles_cols:
+            store.db.execute("ALTER TABLE rt_profiles ADD COLUMN avatar BLOB")
+        if "avatar_updated" not in rt_profiles_cols:
+            store.db.execute("ALTER TABLE rt_profiles ADD COLUMN avatar_updated INTEGER")
 
     # ---------------------------------------------------------------- relationships
     def blocked(self, a, b):
@@ -194,7 +212,7 @@ class Tribe:
     def _prof(self, uid):
         r = self.s.one("SELECT * FROM rt_profiles WHERE user_id=?", uid)
         return dict(r) if r else {"user_id": uid, "display_name": "", "discoverable": 0, "styles": "[]", "dist_min_km": None, "dist_max_km": None,
-                                   "home": None, "ride_guidelines": "[]", "new": True}
+                                   "home": None, "ride_guidelines": "[]", "years_riding": None, "gender": "", "avatar": None, "avatar_updated": None, "new": True}
 
     def profile_view(self, viewer, uid):
         """What `viewer` may see of `uid`. The single place that decides field visibility."""
@@ -206,10 +224,14 @@ class Tribe:
         bikes = [dict(r) for r in self.s.q("SELECT id, category, make_model FROM rt_bikes WHERE user_id=? ORDER BY id", uid)]
         show_models = me or (rel == "buddy" and self.granted(uid, viewer, "bike_models"))
         out = {"id": uid, "username": u["username"], "display_name": p["display_name"] or u["username"], "styles": json.loads(p["styles"]),
-               "dist_min_km": p["dist_min_km"], "dist_max_km": p["dist_max_km"], "relationship": rel,
+               "dist_min_km": p["dist_min_km"], "dist_max_km": p["dist_max_km"], "relationship": rel, "years_riding": p["years_riding"],
                "bikes": [{"id": b["id"], "category": b["category"], **({"make_model": b["make_model"]} if show_models and b["make_model"] else {})} for b in bikes]}
+        if p["avatar_updated"]:
+            out["avatar_updated"] = p["avatar_updated"]
         if p["home"] and (me or (rel == "buddy" and self.granted(uid, viewer, "home"))):
             out["home"] = json.loads(p["home"])
+        if p["gender"] and (me or (rel == "buddy" and self.granted(uid, viewer, "gender"))):
+            out["gender"] = p["gender"]
         if me:
             out["discoverable"] = bool(p["discoverable"])
             out["grants_given"] = [dict(r) for r in self.s.q("SELECT grantee, field FROM rt_grants WHERE owner=? ORDER BY grantee, field", uid)]
@@ -243,18 +265,62 @@ class Tribe:
                 raise ApiError(400, "Distances are whole km between 0 and 2000.")
         if dmin is not None and dmax is not None and dmin > dmax:
             raise ApiError(400, "Minimum distance is larger than maximum.")
+        years_riding = req.get("years_riding", p["years_riding"])
+        if years_riding is not None and (type(years_riding) is not int or not 0 <= years_riding <= MAX_YEARS_RIDING):
+            raise ApiError(400, f"Years riding must be a whole number from 0 to {MAX_YEARS_RIDING}.")
+        gender = str(req.get("gender", p["gender"]) or "").strip()[:MAX_GENDER_LEN]
         home = p["home"]
         if "home" in req:
             home = None if req["home"] is None else json.dumps({"point": _pt(req["home"].get("point"), "Home"), "label": str(req["home"].get("label", "Home"))[:60]})
         disc = int(bool(req.get("discoverable", 1 if p.get("new") else p["discoverable"])))   # opt-in: saving a RideTribe profile makes you discoverable unless you say no
         guidelines = self._validate_guidelines(req.get("ride_guidelines", json.loads(p["ride_guidelines"])))
-        self.s.x("""INSERT INTO rt_profiles(user_id, display_name, discoverable, styles, dist_min_km, dist_max_km, home, ride_guidelines, updated)
-                    VALUES(?,?,?,?,?,?,?,?,?)
+        self.s.x("""INSERT INTO rt_profiles(user_id, display_name, discoverable, styles, dist_min_km, dist_max_km, home, ride_guidelines,
+                    years_riding, gender, updated) VALUES(?,?,?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(user_id) DO UPDATE SET display_name=excluded.display_name, discoverable=excluded.discoverable, styles=excluded.styles,
                     dist_min_km=excluded.dist_min_km, dist_max_km=excluded.dist_max_km, home=excluded.home, ride_guidelines=excluded.ride_guidelines,
-                    updated=excluded.updated""",
-                 uid, name, disc, json.dumps(sorted(set(styles))), dmin, dmax, home, json.dumps(guidelines), int(time.time()))
+                    years_riding=excluded.years_riding, gender=excluded.gender, updated=excluded.updated""",
+                 uid, name, disc, json.dumps(sorted(set(styles))), dmin, dmax, home, json.dumps(guidelines),
+                 years_riding, gender, int(time.time()))
         return self.profile_view(uid, uid)
+
+    def set_avatar(self, uid, image):
+        if not isinstance(image, str) or not image:
+            raise ApiError(400, "No image given.")
+        if image.strip().startswith("data:") and "," in image:
+            image = image.split(",", 1)[1]
+        try:
+            raw = base64.b64decode(image, validate=True)
+        except Exception:
+            raise ApiError(400, "Invalid image data.")
+        if len(raw) > AVATAR_MAX_DECODED_BYTES:
+            raise ApiError(400, "Image is too large.")
+        try:
+            img = Image.open(io.BytesIO(raw))
+            img.load()
+        except Exception:
+            raise ApiError(400, "That doesn't look like an image.")
+        img = img.convert("RGB")
+        img.thumbnail((AVATAR_DIM, AVATAR_DIM))
+        out = io.BytesIO()
+        img.save(out, format="JPEG", quality=85)   # re-encoding (not passing exif=) strips any embedded metadata, e.g. a phone's GPS tag
+        p = self._prof(uid)
+        self.s.x("""INSERT INTO rt_profiles(user_id, display_name, discoverable, styles, dist_min_km, dist_max_km, home, ride_guidelines,
+                    years_riding, gender, avatar, avatar_updated, updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(user_id) DO UPDATE SET avatar=excluded.avatar, avatar_updated=excluded.avatar_updated, updated=excluded.updated""",
+                 uid, p["display_name"], p["discoverable"], p["styles"], p["dist_min_km"], p["dist_max_km"], p["home"], p["ride_guidelines"],
+                 p["years_riding"], p["gender"], out.getvalue(), int(time.time()), int(time.time()))
+        return {"ok": True}
+
+    def clear_avatar(self, uid):
+        self.s.x("UPDATE rt_profiles SET avatar=NULL, avatar_updated=NULL WHERE user_id=?", uid)
+        return {"ok": True}
+
+    def avatar_bytes(self, viewer, uid):
+        self.profile_view(viewer, uid)   # same visibility rule as the rest of the profile; raises 404 if not visible
+        row = self.s.one("SELECT avatar FROM rt_profiles WHERE user_id=?", uid)
+        if not row or not row["avatar"]:
+            raise ApiError(404, "No avatar.")
+        return row["avatar"]
 
     def add_bike(self, uid, req):
         cat = req.get("category")
