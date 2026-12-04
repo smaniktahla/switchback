@@ -345,6 +345,8 @@ async function newRide(editId) {
   const wps = [];                                       // ordered waypoints; one of these may be flagged as the destination
   let destWp = null, previewReq = 0;   // a reference into wps, not an index -- stays valid through any reordering/splicing
   const roadLineById = {};                              // id -> geometry, for drawing a checked road's actual line
+  const roadResultById = {};   // id -> {id, name, ref, line}, so "+ Add as waypoint" has what it needs regardless of
+                                // whether the road came from a fresh search or was already on the ride when editing
   let roadLineLayer = null;
   // By default a chosen road's entry point is whichever end is actually closer by real road distance -- flip
   // asks the server to use the other end instead, for when the auto pick routes somewhere odd.
@@ -353,7 +355,7 @@ async function newRide(editId) {
     return `<div class="row" data-road="${id}" style="align-items:center">
       <label style="flex:1">${supportsRoadsList ? `<input type="checkbox" style="width:auto" value="${id}" ${checked ? "checked" : ""}> ` : ""}${esc(name)} ${esc(ref)}${extra || ""}</label>
       ${supportsRoadsList ? `<button type="button" data-flip="${id}" class="${roadFlip[id] ? "on" : ""}" style="flex:0 0 auto" title="Enter this road from its other end">⟲ other end</button>` : ""}
-      <button type="button" data-addwp="${id}" style="flex:0 0 auto">+ Add as waypoints</button></div>`;
+      <button type="button" data-addwp="${id}" style="flex:0 0 auto">+ Add as waypoint</button></div>`;
   }
   if (editing) {
     Object.assign(meetup, editing.meetup);
@@ -383,7 +385,7 @@ async function newRide(editId) {
   const upd = () => { $("#tn").textContent = rt[$("#ty").value].note || ""; };
   $("#ty").onchange = () => { upd(); saveDraft(); }; upd();
   if (editing && editing.road_details.length) {
-    editing.road_details.forEach(rd => { roadLineById[rd.id] = rd.line; if (rd.flip) roadFlip[rd.id] = true; });
+    editing.road_details.forEach(rd => { roadLineById[rd.id] = rd.line; roadResultById[rd.id] = rd; if (rd.flip) roadFlip[rd.id] = true; });
     $("#roads").innerHTML = `<p class="mut">Currently selected — shown highlighted on the map below</p>` +
       editing.road_details.map(rd => roadRow(rd.id, rd.name, rd.ref, "", true, true)).join("");
   }
@@ -549,7 +551,6 @@ async function newRide(editId) {
   $("#near").onchange = () => { nearPick = places()[+$("#near").value] || null; };
   $("#lastwp").onclick = () => { const w = [...wps].reverse().find(w => w.point); if (!w) return;
     MAP.setView([w.point[1], w.point[0]], 14); $("#map").scrollIntoView({block: "center", behavior: "smooth"}); };
-  const roadResultById = {};   // id -> full search-result object, so "Add as waypoints" has name/ref/line to work with
   $("#find").onclick = async () => { try { const at = places()[+$("#near").value]; if (!at) return flash($("#m"), "Set a start point first.");
     const d = await api(`/api/rt/roads?lon=${at.point[0]}&lat=${at.point[1]}&max_km=${Math.round(fromU($("#rad").value))}`);
     // keep roads already ticked, so searching near a second waypoint doesn't drop them
