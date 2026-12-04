@@ -238,7 +238,7 @@ function clearDraft() { try { localStorage.removeItem(DRAFT_KEY); } catch (e) {}
 async function newRide(editId) {
   const m = $("#main"); const rt = META.ride_types;
   let editing = null;
-  if (editId) { try { editing = await api(`/api/rt/rides/${editId}`); } catch (e) { m.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; } }
+  if (editId) { try { editing = await api(`/api/rt/rides/${editId}?route=0`); } catch (e) { m.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; } }
   const draft = editing ? null : loadDraft();                   // editing never touches the unsaved-new-ride draft
   const meetup = {label: "Meetup", point: null};
   const wps = [];                                       // ordered waypoints; one of these may be flagged as the destination
