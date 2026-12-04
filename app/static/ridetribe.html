@@ -160,12 +160,22 @@ async function profile() {
   function renderAvatarRow() {
     $("#avrow").innerHTML = `${ME.avatar_updated ? `<img id="avimg" src="/api/rt/riders/${ME.id}/avatar?v=${ME.avatar_updated}" alt="" style="width:64px;height:64px;border-radius:50%;object-fit:cover;flex:0 0 auto">` : ""}
       <div><label>Profile photo (optional)</label><input type="file" id="avfile" accept="image/*"></div>
-      ${ME.avatar_updated ? `<button id="avclr" style="flex:0 0 auto">Remove</button>` : ""}`;
+      ${ME.avatar_updated ? `<button id="avreposition" style="flex:0 0 auto">Reposition</button><button id="avclr" style="flex:0 0 auto">Remove</button>` : ""}`;
     $("#avfile").onchange = async () => {
       const f = $("#avfile").files[0]; if (!f) return;
-      try { const dataUrl = await resizeImageToDataURL(f, 512); await api("/api/rt/avatar", {image: dataUrl}); ME = await api("/api/rt/me"); renderAvatarRow(); }
+      const url = URL.createObjectURL(f);
+      const cropped = await openAvatarCropper(url);
+      URL.revokeObjectURL(url);
+      $("#avfile").value = "";
+      if (!cropped) return;
+      try { await api("/api/rt/avatar", {image: cropped}); ME = await api("/api/rt/me"); renderAvatarRow(); }
       catch (e) { flash($("#m"), e.message || "Could not read that image."); } };
     if ($("#avclr")) $("#avclr").onclick = async () => { await api("/api/rt/avatar/delete", {}); ME = await api("/api/rt/me"); renderAvatarRow(); };
+    if ($("#avreposition")) $("#avreposition").onclick = async () => {
+      const cropped = await openAvatarCropper(`/api/rt/riders/${ME.id}/avatar?v=${ME.avatar_updated}`);
+      if (!cropped) return;
+      try { await api("/api/rt/avatar", {image: cropped}); ME = await api("/api/rt/me"); renderAvatarRow(); }
+      catch (e) { flash($("#m"), e.message || "Could not reposition that image."); } };
   }
   renderAvatarRow();
   $("#addb").onclick = async () => { try { await api("/api/rt/bikes", {category: $("#bc").value, make_model: $("#bm").value}); profile(); } catch (e) { alert(e.message); } };
@@ -253,20 +263,53 @@ async function geocode(q) {
 // Downscale and JPEG-compress in the browser before upload: keeps the request small, and (together with the
 // server re-encoding it again) means a photo's embedded metadata — e.g. a phone's GPS location tag — never
 // makes it anywhere near the server as raw bytes.
-function resizeImageToDataURL(file, maxDim) {
-  return new Promise((resolve, reject) => {
-    const img = new Image(); const url = URL.createObjectURL(file);
+// Drag to pan, a slider to zoom, inside a fixed circular viewport -- resolves to a square JPEG data URL of
+// exactly what's visible in the circle, or null if cancelled. `src` can be a blob: URL (a freshly chosen file)
+// or an existing same-origin image URL (re-cropping an avatar already on the server); either way nothing here
+// ever leaves the browser until "Save" is pressed.
+function openAvatarCropper(src) {
+  const VIEW = 240;
+  return new Promise(resolve => {
+    const card = document.createElement("div"); card.className = "card"; card.id = "avcropcard";
+    card.innerHTML = `<p class="mut">Drag to reposition, use the slider to zoom.</p>
+      <div id="avcropview" style="position:relative;width:${VIEW}px;height:${VIEW}px;overflow:hidden;border-radius:50%;background:#000;margin:0 auto;touch-action:none;cursor:grab">
+        <img id="avcropimg" draggable="false" style="position:absolute;max-width:none;user-select:none">
+      </div>
+      <input type="range" id="avcropzoom" min="100" max="300" value="100" style="width:${VIEW}px;display:block;margin:.6rem auto">
+      <div class="row" style="max-width:${VIEW}px;margin:auto"><button class="p" id="avcropsave" style="flex:0 0 auto">Save</button><button id="avcropcancel" style="flex:0 0 auto">Cancel</button></div>`;
+    $("#avrow").insertAdjacentElement("afterend", card);
+    const img = card.querySelector("#avcropimg"), view = card.querySelector("#avcropview"), zoomEl = card.querySelector("#avcropzoom");
+    let zoom = 1, baseScale = 1, natW = 0, natH = 0, nx = 0, ny = 0;
+    const done = (result) => { card.remove(); resolve(result); };
+    function clampAndApply() {
+      const s = baseScale * zoom;
+      nx = Math.min(0, Math.max(VIEW - natW * s, nx));
+      ny = Math.min(0, Math.max(VIEW - natH * s, ny));
+      img.style.width = `${natW * s}px`; img.style.height = `${natH * s}px`;
+      img.style.left = `${nx}px`; img.style.top = `${ny}px`;
+    }
     img.onload = () => {
-      let { width, height } = img;
-      if (width > height) { if (width > maxDim) { height = Math.round(height * maxDim / width); width = maxDim; } }
-      else if (height > maxDim) { width = Math.round(width * maxDim / height); height = maxDim; }
-      const c = document.createElement("canvas"); c.width = width; c.height = height;
-      c.getContext("2d").drawImage(img, 0, 0, width, height);
-      URL.revokeObjectURL(url);
-      resolve(c.toDataURL("image/jpeg", 0.85));
+      natW = img.naturalWidth; natH = img.naturalHeight;
+      if (!natW || !natH) return done(null);
+      baseScale = Math.max(VIEW / natW, VIEW / natH);
+      nx = (VIEW - natW * baseScale) / 2; ny = (VIEW - natH * baseScale) / 2;
+      clampAndApply();
     };
-    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("Could not read that image.")); };
-    img.src = url;
+    img.onerror = () => done(null);
+    img.src = src;
+    let dragging = false, sx = 0, sy = 0, ox = 0, oy = 0;
+    view.onpointerdown = e => { dragging = true; sx = e.clientX; sy = e.clientY; ox = nx; oy = ny; view.setPointerCapture(e.pointerId); };
+    view.onpointermove = e => { if (dragging) { nx = ox + (e.clientX - sx); ny = oy + (e.clientY - sy); clampAndApply(); } };
+    view.onpointerup = () => { dragging = false; };
+    zoomEl.oninput = () => { zoom = +zoomEl.value / 100; clampAndApply(); };
+    card.querySelector("#avcropcancel").onclick = () => done(null);
+    card.querySelector("#avcropsave").onclick = () => {
+      const s = baseScale * zoom;
+      const srcX = -nx / s, srcY = -ny / s, srcSize = VIEW / s;
+      const c = document.createElement("canvas"); c.width = 512; c.height = 512;
+      c.getContext("2d").drawImage(img, srcX, srcY, srcSize, srcSize, 0, 0, 512, 512);
+      done(c.toDataURL("image/jpeg", 0.9));
+    };
   });
 }
 
@@ -300,22 +343,25 @@ async function newRide(editId) {
   const draft = editing ? null : loadDraft();                   // editing never touches the unsaved-new-ride draft
   const meetup = {label: "Meetup", point: null};
   const wps = [];                                       // ordered waypoints; one of these may be flagged as the destination
-  let destIdx = null, previewReq = 0;
+  let destWp = null, previewReq = 0;   // a reference into wps, not an index -- stays valid through any reordering/splicing
   const roadLineById = {};                              // id -> geometry, for drawing a checked road's actual line
   let roadLineLayer = null;
   // By default a chosen road's entry point is whichever end is actually closer by real road distance -- flip
   // asks the server to use the other end instead, for when the auto pick routes somewhere odd.
   const roadFlip = {};
-  function roadRow(id, name, ref, extra, checked) {
+  function roadRow(id, name, ref, extra, checked, supportsRoadsList) {
     return `<div class="row" data-road="${id}" style="align-items:center">
-      <label style="flex:1"><input type="checkbox" style="width:auto" value="${id}" ${checked ? "checked" : ""}> ${esc(name)} ${esc(ref)}${extra || ""}</label>
-      <button type="button" data-flip="${id}" class="${roadFlip[id] ? "on" : ""}" style="flex:0 0 auto" title="Enter this road from its other end">⟲ other end</button></div>`;
+      <label style="flex:1">${supportsRoadsList ? `<input type="checkbox" style="width:auto" value="${id}" ${checked ? "checked" : ""}> ` : ""}${esc(name)} ${esc(ref)}${extra || ""}</label>
+      ${supportsRoadsList ? `<button type="button" data-flip="${id}" class="${roadFlip[id] ? "on" : ""}" style="flex:0 0 auto" title="Enter this road from its other end">⟲ other end</button>` : ""}
+      <button type="button" data-addwp="${id}" style="flex:0 0 auto">+ Add as waypoints</button></div>`;
   }
   if (editing) {
     Object.assign(meetup, editing.meetup);
-    wps.push(...editing.stops.map(s => ({point: s.point, label: s.label})));
-    if (editing.destination) { wps.push({point: editing.destination.point, label: editing.destination.label}); destIdx = wps.length - 1; }
-  } else if (draft) { Object.assign(meetup, draft.meetup); wps.push(...draft.wps); destIdx = draft.destIdx; }
+    wps.push(...editing.stops.map(s => s.road_id != null
+      ? {point: s.point, label: s.label, roadId: s.road_id, roadEnd: s.road_end}
+      : {point: s.point, label: s.label}));
+    if (editing.destination) { const d = {point: editing.destination.point, label: editing.destination.label}; wps.push(d); destWp = d; }
+  } else if (draft) { Object.assign(meetup, draft.meetup); wps.push(...draft.wps); destWp = draft.destIdx != null ? wps[draft.destIdx] : null; }
   m.innerHTML = `<div class="card"><h3>${editing ? "Edit ride" : "New group ride"}</h3>
     ${draft ? `<p class="mut">Restored your unsaved draft from ${new Date(draft.saved).toLocaleString()}. <button id="discard" style="flex:0 0 auto">Discard draft, start over</button></p>` : ""}
     <label>Title</label><input id="t" value="${editing ? esc(editing.title) : draft ? esc(draft.t) : "Sunday twisties"}">
@@ -332,13 +378,16 @@ async function newRide(editId) {
     <div id="map"></div><div class="row"><p class="mut" id="routeinfo"></p><button id="lastwp" style="flex:0 0 auto">Show last waypoint</button></div>
     <div id="roadsbox"><h4>Roads</h4><label for="near">Search near</label><select id="near"></select><div class="row"><button id="find">Find twisty roads</button><input id="rad" type="number" value="${miles() ? 40 : 60}" aria-label="Search radius in ${UL()}" style="flex:0 0 5rem"><span class="mut" style="flex:0">${UL()}</span></div><div id="roads"></div><p class="mut">${esc(coverage(META.coverage))}</p></div>
     <div class="row"><button class="p" id="mk">${editing ? "Save changes" : "Create ride"}</button>${editing ? `<button id="cancel">Cancel</button>` : ""}</div><div id="m"></div></div>`;
-  const upd = () => { const t = rt[$("#ty").value]; $("#roadsbox").hidden = !t.roads; $("#tn").textContent = t.note || ""; };
+  // Roads search stays visible for every ride type now -- a twisty road can always be added as a waypoint pair;
+  // only the checkbox-based roads LIST below it is specific to "twisties" (build() rejects it otherwise).
+  const upd = () => { $("#tn").textContent = rt[$("#ty").value].note || ""; };
   $("#ty").onchange = () => { upd(); saveDraft(); }; upd();
   if (editing && editing.road_details.length) {
     editing.road_details.forEach(rd => { roadLineById[rd.id] = rd.line; if (rd.flip) roadFlip[rd.id] = true; });
     $("#roads").innerHTML = `<p class="mut">Currently selected — shown highlighted on the map below</p>` +
-      editing.road_details.map(rd => roadRow(rd.id, rd.name, rd.ref, "", true)).join("");
+      editing.road_details.map(rd => roadRow(rd.id, rd.name, rd.ref, "", true, true)).join("");
   }
+  if (editing) for (const [rid, rd] of Object.entries(editing.stop_roads || {})) roadLineById[rid] = rd.line;
   $("#roads").addEventListener("change", e => { if (e.target.matches("input[type=checkbox]")) redrawRoadLines(); });
   $("#roads").addEventListener("click", e => {
     const btn = e.target.closest("[data-flip]"); if (!btn) return;
@@ -346,7 +395,9 @@ async function newRide(editId) {
   });
   function redrawRoadLines() {
     if (roadLineLayer) { MAP.removeLayer(roadLineLayer); roadLineLayer = null; }
-    const checked = [...$("#roads").querySelectorAll("input:checked")].map(i => +i.value).filter(id => roadLineById[id]);
+    const checked = [...$("#roads").querySelectorAll("input:checked")].map(i => +i.value)
+      .concat(wps.filter(w => w.roadId != null).map(w => w.roadId))
+      .filter(id => roadLineById[id]);
     if (checked.length) roadLineLayer = L.layerGroup(checked.map(id =>
       L.polyline(roadLineById[id].map(p => [p[1], p[0]]), {color: "#4da3ff", weight: 6, opacity: 0.85}))).addTo(MAP);
   }
@@ -354,7 +405,8 @@ async function newRide(editId) {
   if (editing) $("#cancel").onclick = () => ride(editId);
   function saveDraft() {
     if (editing) return;
-    try { localStorage.setItem(DRAFT_KEY, JSON.stringify({t: $("#t").value, ty: $("#ty").value, dt: $("#dt").value, da: $("#da").value, meetup, wps, destIdx, saved: Date.now()})); } catch (e) {}
+    try { localStorage.setItem(DRAFT_KEY, JSON.stringify({t: $("#t").value, ty: $("#ty").value, dt: $("#dt").value, da: $("#da").value, meetup, wps,
+      destIdx: destWp ? wps.indexOf(destWp) : null, saved: Date.now()})); } catch (e) {}
   }
   $("#t").oninput = saveDraft; $("#dt").oninput = saveDraft; $("#da").oninput = saveDraft;
 
@@ -401,36 +453,85 @@ async function newRide(editId) {
     if (!keepView) showPlace(point); refreshNear(); preview(); saveDraft();
   }
 
+  // A twisty road dropped in as a waypoint pair is two consecutive wps entries sharing the same roadId -- always
+  // adjacent (the UI never offers a way to separate them), one "start" and one "end".
+  const pairedWith = i => wps[i].roadId != null && wps[i + 1] && wps[i + 1].roadId === wps[i].roadId ? i
+    : wps[i].roadId != null && i > 0 && wps[i - 1].roadId === wps[i].roadId ? i - 1 : null;
+  const blockAt = i => { const p = pairedWith(i); return p != null ? [p, 2] : [i, 1]; };
+  function moveBlock(i, dir) {
+    const [start, size] = blockAt(i);
+    if (dir < 0 && start === 0) return;
+    if (dir > 0 && start + size >= wps.length) return;
+    const block = wps.splice(start, size);
+    const insertAt = dir < 0 ? blockAt(start - 1)[0] : start + blockAt(start)[1];
+    wps.splice(insertAt, 0, ...block);
+    renderWps(); redrawWpMarkers(); redrawRoadLines(); preview(); saveDraft();
+  }
   function renderWps() {
     setTimeout(refreshNear);
-    $("#wps").innerHTML = wps.map((w, i) => `<div class="row place" data-i="${i}">
-      <input class="wq" placeholder="Search address or place" value="${w.label ? esc(w.label) : ""}">
-      <button class="wgo" style="flex:0 0 auto">Search</button>
-      <button class="wup" style="flex:0 0 auto" ${i === 0 ? "disabled" : ""}>↑</button>
-      <button class="wdn" style="flex:0 0 auto" ${i === wps.length - 1 ? "disabled" : ""}>↓</button>
-      <button class="wdest ${destIdx === i ? "on" : ""}" style="flex:0 0 auto">Finish here</button>
-      <button class="wrm" style="flex:0 0 auto">×</button></div>`).join("");
+    const rows = []; let i = 0;
+    while (i < wps.length) {
+      const w = wps[i];
+      if (pairedWith(i) === i) {
+        const w2 = wps[i + 1];
+        const roadName = w.label.replace(/ \((start|end)\)$/, "");
+        rows.push(`<div class="row place" data-i="${i}" data-pair style="align-items:center">
+          <div style="flex:1"><b>${esc(roadName)}</b><div class="mut">${esc(w.label)} → ${esc(w2.label)}</div></div>
+          <button class="wup" style="flex:0 0 auto" ${i === 0 ? "disabled" : ""}>↑</button>
+          <button class="wdn" style="flex:0 0 auto" ${i + 2 >= wps.length ? "disabled" : ""}>↓</button>
+          <button class="wswap" style="flex:0 0 auto" title="Enter this road from its other end">⟲ swap</button>
+          <button class="wrm" style="flex:0 0 auto">×</button></div>`);
+        i += 2; continue;
+      }
+      rows.push(`<div class="row place" data-i="${i}">
+        <input class="wq" placeholder="Search address or place" value="${w.label ? esc(w.label) : ""}">
+        <button class="wgo" style="flex:0 0 auto">Search</button>
+        <button class="wup" style="flex:0 0 auto" ${i === 0 ? "disabled" : ""}>↑</button>
+        <button class="wdn" style="flex:0 0 auto" ${i === wps.length - 1 ? "disabled" : ""}>↓</button>
+        <button class="wdest ${destWp === w ? "on" : ""}" style="flex:0 0 auto">Finish here</button>
+        <button class="wrm" style="flex:0 0 auto">×</button></div>`);
+      i += 1;
+    }
+    $("#wps").innerHTML = rows.join("");
     $("#wps").querySelectorAll("[data-i]").forEach(row => {
       const i = +row.dataset.i, w = wps[i];
+      if (row.dataset.pair !== undefined) {
+        row.querySelector(".wup").onclick = () => moveBlock(i, -1);
+        row.querySelector(".wdn").onclick = () => moveBlock(i, 1);
+        row.querySelector(".wswap").onclick = () => { [wps[i], wps[i + 1]] = [wps[i + 1], wps[i]]; renderWps(); redrawWpMarkers(); redrawRoadLines(); preview(); saveDraft(); };
+        row.querySelector(".wrm").onclick = () => { if (!confirm("Remove this twisty-road pair from the ride?")) return;
+          wps.splice(i, 2); renderWps(); redrawWpMarkers(); redrawRoadLines(); preview(); saveDraft(); };
+        return;
+      }
       row.querySelector(".wgo").onclick = async () => { const g = await geocode(row.querySelector(".wq").value); if (!g) return flash($("#m"), "Not found; click the map instead.");
         w.point = g.point; w.label = g.label; renderWps(); redrawWpMarkers(); showPlace(g.point); preview(); saveDraft(); };
       row.querySelector(".wq").onkeydown = e => { if (e.key === "Enter") row.querySelector(".wgo").click(); };
-      row.querySelector(".wup").onclick = () => { if (i > 0) { [wps[i - 1], wps[i]] = [wps[i], wps[i - 1]]; if (destIdx === i) destIdx = i - 1; else if (destIdx === i - 1) destIdx = i; renderWps(); redrawWpMarkers(); preview(); saveDraft(); } };
-      row.querySelector(".wdn").onclick = () => { if (i < wps.length - 1) { [wps[i], wps[i + 1]] = [wps[i + 1], wps[i]]; if (destIdx === i) destIdx = i + 1; else if (destIdx === i + 1) destIdx = i; renderWps(); redrawWpMarkers(); preview(); saveDraft(); } };
-      row.querySelector(".wdest").onclick = () => { destIdx = destIdx === i ? null : i; renderWps(); saveDraft(); };
+      row.querySelector(".wup").onclick = () => moveBlock(i, -1);
+      row.querySelector(".wdn").onclick = () => moveBlock(i, 1);
+      row.querySelector(".wdest").onclick = () => { destWp = destWp === w ? null : w; renderWps(); saveDraft(); };
       row.querySelector(".wrm").onclick = () => { if (!confirm(`Remove "${w.label || "this waypoint"}" from the ride?`)) return;
-        wps.splice(i, 1); if (destIdx === i) destIdx = null; else if (destIdx !== null && destIdx > i) destIdx--; renderWps(); redrawWpMarkers(); preview(); saveDraft(); };
+        if (destWp === w) destWp = null;
+        wps.splice(i, 1); renderWps(); redrawWpMarkers(); redrawRoadLines(); preview(); saveDraft(); };
     });
   }
   let wpMarkers = [];
   function redrawWpMarkers() {
     wpMarkers.forEach(mk => MAP.removeLayer(mk)); wpMarkers = [];
     wps.forEach((w, i) => { if (!w.point) return;
-      const mk = L.marker([w.point[1], w.point[0]], {draggable: true, icon: L.divIcon({html: String(i + 1), className: "wppin", iconSize: [22, 22], iconAnchor: [11, 11]})}).addTo(MAP).bindTooltip(esc(w.label || `Waypoint ${i + 1}`));
-      mk.on("dragend", () => { const p = mk.getLatLng(); w.point = [p.lng, p.lat]; preview(); saveDraft(); });
+      const mk = L.marker([w.point[1], w.point[0]], {draggable: w.roadId == null, icon: L.divIcon({html: String(i + 1), className: "wppin", iconSize: [22, 22], iconAnchor: [11, 11]})}).addTo(MAP).bindTooltip(esc(w.label || `Waypoint ${i + 1}`));
+      if (w.roadId == null) mk.on("dragend", () => { const p = mk.getLatLng(); w.point = [p.lng, p.lat]; preview(); saveDraft(); });
       wpMarkers.push(mk); });
   }
   function addWaypoint(point, label) { wps.push({point: point || null, label: label || `Waypoint ${wps.length + 1}`}); renderWps(); redrawWpMarkers(); if (point) preview(); saveDraft(); }
+  // A twisty road added as a locked pair of waypoints instead of via the checkbox list below -- its own
+  // preserved geometry is ridden between the two pins, wherever they end up in the waypoint sequence.
+  function addRoadPair(id, name, ref, line) {
+    roadLineById[id] = line;
+    const label = `${name}${ref ? " " + ref : ""}`.trim();
+    wps.push({point: line[0], label: `${label} (start)`, roadId: id, roadEnd: "start"});
+    wps.push({point: line[line.length - 1], label: `${label} (end)`, roadId: id, roadEnd: "end"});
+    renderWps(); redrawWpMarkers(); redrawRoadLines(); preview(); saveDraft();
+  }
 
   $("#addwp").onclick = () => addWaypoint(null, "");
   $("#mgo").onclick = async () => { const g = await geocode($("#mq").value); if (!g) return flash($("#m"), "Not found; click the map instead."); setMeetup(g.point, g.label); };
@@ -448,23 +549,32 @@ async function newRide(editId) {
   $("#near").onchange = () => { nearPick = places()[+$("#near").value] || null; };
   $("#lastwp").onclick = () => { const w = [...wps].reverse().find(w => w.point); if (!w) return;
     MAP.setView([w.point[1], w.point[0]], 14); $("#map").scrollIntoView({block: "center", behavior: "smooth"}); };
+  const roadResultById = {};   // id -> full search-result object, so "Add as waypoints" has name/ref/line to work with
   $("#find").onclick = async () => { try { const at = places()[+$("#near").value]; if (!at) return flash($("#m"), "Set a start point first.");
     const d = await api(`/api/rt/roads?lon=${at.point[0]}&lat=${at.point[1]}&max_km=${Math.round(fromU($("#rad").value))}`);
     // keep roads already ticked, so searching near a second waypoint doesn't drop them
     const kept = [...$("#roads").querySelectorAll("input:checked")].map(i => i.closest("[data-road]"));
     const ids = new Set(kept.map(el => +el.dataset.road));
-    d.roads.forEach(r => { roadLineById[r.id] = r.line; });
-    $("#roads").innerHTML = `<p class="mut">Near ${esc(placeName(at))} — check a road to highlight it on the map</p>` + (d.roads.length ? d.roads.filter(r => !ids.has(r.id)).map(r =>
-      roadRow(r.id, r.name, r.ref, ` · score ${r.score} · ${dist(r.length_km)} · ${dist(r.km_away)} away <span class="mut">${esc(r.where)}</span>`, false)).join("")
+    d.roads.forEach(r => { roadLineById[r.id] = r.line; roadResultById[r.id] = r; });
+    const supportsRoadsList = rt[$("#ty").value].roads;
+    $("#roads").innerHTML = `<p class="mut">Near ${esc(placeName(at))} — add it straight into the waypoint list${supportsRoadsList ? ", or check it to include it in the roads list below" : ""}</p>` + (d.roads.length ? d.roads.filter(r => !ids.has(r.id)).map(r =>
+      roadRow(r.id, r.name, r.ref, ` · score ${r.score} · ${dist(r.length_km)} · ${dist(r.km_away)} away <span class="mut">${esc(r.where)}</span>`, false, supportsRoadsList)).join("")
       : `<p class="mut">No ranked roads within that distance.</p>`);
     $("#roads").prepend(...kept); redrawRoadLines(); } catch (e) { flash($("#m"), e.message); } };
+  $("#roads").addEventListener("click", e => {
+    const btn = e.target.closest("[data-addwp]"); if (!btn) return;
+    const r = roadResultById[+btn.dataset.addwp]; if (!r) return;
+    addRoadPair(r.id, r.name, r.ref, r.line);
+  });
   $("#mk").onclick = async () => { try {
     if (!meetup.point) return flash($("#m"), "Set a meetup point first.");
-    const stops = wps.filter((w, i) => w.point && i !== destIdx).map(w => ({label: w.label, point: w.point}));
+    const stops = wps.filter(w => w.point && w !== destWp).map(w => w.roadId != null
+      ? {label: w.label, point: w.point, road_id: w.roadId, road_end: w.roadEnd}
+      : {label: w.label, point: w.point});
     const body = {title: $("#t").value, ride_type: $("#ty").value, date: $("#dt").value, depart_at: departFromInput($("#da").value),
                   meetup: {label: meetup.label, point: meetup.point}, stops,
                   roads: [...$("#roads").querySelectorAll("input:checked")].map(i => ({id: +i.value, flip: !!roadFlip[+i.value]})),
-                  destination: (destIdx !== null && wps[destIdx].point) ? {label: wps[destIdx].label || "Destination", point: wps[destIdx].point} : null};
+                  destination: (destWp && destWp.point) ? {label: destWp.label || "Destination", point: destWp.point} : null};
     if (editing) { await api("/api/rt/rides/update", {ride: editId, ...body}); ride(editId); }
     else { const r = await api("/api/rt/rides", body); clearDraft(); ride(r.id); }
   } catch (e) { flash($("#m"), e.message); } };
@@ -583,6 +693,9 @@ async function ride(id) {
       <label><input type="checkbox" id="rsappr" style="width:auto" ${r.require_approval ? "checked" : ""}> Manually approve all new riders?</label>
       <button class="p" id="rssave">Save</button><div id="rsm"></div></div>` : ""}
     ${org && r.visibility === "open" && r.require_approval ? `<div class="card"><h4>Join requests</h4><div id="reqs"><p class="mut">Loading…</p></div></div>` : ""}
+    ${!org && mine && (mine.rsvp === "yes" || mine.rsvp === "maybe") ? `<div class="card"><h4>Suggest a waypoint</h4><p class="mut">Goes to the organizer to add or skip — it won't change the ride itself.</p>
+      <div class="row place"><input id="sgq" placeholder="Search address or place"><button id="sggo" style="flex:0 0 auto">Suggest</button></div><div id="sgm"></div></div>` : ""}
+    ${org ? `<div class="card"><h4>Waypoint suggestions</h4><div id="sugg"><p class="mut">Loading…</p></div></div>` : ""}
     <div class="card"><h4>Running late?</h4><p class="mut">Driving time from YOUR location to each stop, in order — nobody else's position is used or shared. Pick whichever you can still reach.</p>
       <div class="row"><input id="clq" placeholder="Search your current location"><button id="clgo">Search</button><button id="clgeo">Use my location</button></div>
       <div id="catchup"></div></div>
@@ -596,6 +709,12 @@ async function ride(id) {
   m.querySelectorAll("[data-inv]").forEach(b => b.onclick = async () => { await api("/api/rt/rides/invite", {ride: id, id: +b.dataset.inv}); ride(id); });
   $("#back").onclick = () => { history.replaceState(null, "", location.pathname); show("rides"); };
   if ($("#joinbtn")) $("#joinbtn").onclick = async () => { try { await api("/api/rt/rides/join", {ride: id}); ride(id); } catch (e) { alert(e.message); } };
+  if ($("#sggo")) {
+    const doSuggest = async () => { const g = await geocode($("#sgq").value); if (!g) return flash($("#sgm"), "Not found.");
+      try { await api("/api/rt/rides/waypoints/suggest", {ride: id, point: g.point, label: g.label}); $("#sgq").value = ""; flash($("#sgm"), "Suggested — the organizer will review it.", true); }
+      catch (e) { flash($("#sgm"), e.message); } };
+    $("#sggo").onclick = doSuggest; $("#sgq").onkeydown = e => { if (e.key === "Enter") doSuggest(); };
+  }
   if (org) {
     $("#rssave").onclick = async () => { try {
       await api("/api/rt/rides/update", {ride: id, visibility: $("#rsopen").checked ? "open" : "private",
@@ -607,6 +726,14 @@ async function ride(id) {
         : `<p class="mut">No pending requests.</p>`;
       $("#reqs").querySelectorAll("[data-apr]").forEach(b => b.onclick = async () => { try { await api("/api/rt/rides/requests/approve", {ride: id, id: +b.dataset.apr}); ride(id); } catch (e) { alert(e.message); } });
       $("#reqs").querySelectorAll("[data-dcl]").forEach(b => b.onclick = async () => { await api("/api/rt/rides/requests/decline", {ride: id, id: +b.dataset.dcl}); ride(id); });
+    })();
+    (async () => {
+      const suggestions = (await api(`/api/rt/rides/${id}/waypoint-suggestions`)).suggestions;
+      $("#sugg").innerHTML = suggestions.length ? suggestions.map(s => `<div class="row"><span><b>${esc(s.label)}</b> <span class="mut">suggested by ${esc(s.suggested_by)}</span></span>
+        <button data-sugapr="${s.id}" style="flex:0 0 auto">Add to ride</button><button data-sugdcl="${s.id}" style="flex:0 0 auto">Skip</button></div>`).join("")
+        : `<p class="mut">No pending suggestions.</p>`;
+      $("#sugg").querySelectorAll("[data-sugapr]").forEach(b => b.onclick = async () => { try { await api("/api/rt/rides/waypoints/approve", {ride: id, id: +b.dataset.sugapr}); ride(id); } catch (e) { alert(e.message); } });
+      $("#sugg").querySelectorAll("[data-sugdcl]").forEach(b => b.onclick = async () => { await api("/api/rt/rides/waypoints/decline", {ride: id, id: +b.dataset.sugdcl}); ride(id); });
     })();
     $("[data-editride]").onclick = () => newRide(id);
     $("[data-delride]").onclick = () => deleteRide(id, r.title, () => { history.replaceState(null, "", location.pathname); show("rides"); });

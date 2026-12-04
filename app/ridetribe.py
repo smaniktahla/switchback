@@ -54,6 +54,9 @@ MAX_GUIDELINES = 20
 MAX_GUIDELINE_LEN = 140
 VISIBILITIES = ("private", "open")
 MAX_RIDE_SLOTS = 200
+MAX_STOPS = 16   # pairs take two slots each, so this is a bit higher than the old plain-waypoint cap of 10
+MAX_SUGGESTIONS = 20
+MAX_SUGGESTION_LABEL = 60
 
 
 def _pt(v, what):
@@ -75,6 +78,38 @@ def _normalize_roads(raw):
     for x in (raw or []):
         out.append({"id": int(x["id"]), "flip": bool(x.get("flip"))} if isinstance(x, dict) else {"id": int(x), "flip": False})
     return out[:12]
+
+
+def _validate_stop(s, what, road_ids):
+    """A plain waypoint is {point, label}. A twisty road dropped in as a waypoint pair instead carries
+    road_id/road_end ("start" or "end"), and its point must be that exact candidate's own stored endpoint --
+    never an arbitrary dragged point -- so the preserved geometry always matches what's actually drawn."""
+    road_id = s.get("road_id")
+    if road_id is None:
+        return {"point": _pt(s.get("point"), what), "label": str(s.get("label", what))[:60]}
+    road_id = int(road_id)
+    road_end = s.get("road_end")
+    if road_end not in ("start", "end"):
+        raise ApiError(400, f"{what}: road_end must be 'start' or 'end'.")
+    if road_id not in road_ids:
+        raise ApiError(400, "Unknown road.")
+    return {"point": _pt(s.get("point"), what), "label": str(s.get("label", what))[:60], "road_id": road_id, "road_end": road_end}
+
+
+def _validate_road_pairs(stops):
+    """Every road_id must appear exactly twice, adjacent to each other, once as "start" and once as "end" --
+    the two pins of one locked pair. The frontend never lets them separate; this guards a direct API call."""
+    i = 0
+    while i < len(stops):
+        rid = stops[i].get("road_id")
+        if rid is None:
+            i += 1
+            continue
+        if i + 1 >= len(stops) or stops[i + 1].get("road_id") != rid:
+            raise ApiError(400, "A twisty-road waypoint pair must stay adjacent.")
+        if {stops[i]["road_end"], stops[i + 1]["road_end"]} != {"start", "end"}:
+            raise ApiError(400, "A twisty-road waypoint pair needs one start and one end.")
+        i += 2
 
 
 def _hav_km(a, b):
@@ -161,6 +196,9 @@ class Tribe:
             CREATE INDEX IF NOT EXISTS rt_ride_guidelines_ride ON rt_ride_guidelines(ride_id);
             CREATE TABLE IF NOT EXISTS rt_ride_requests(ride_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
                 created INTEGER NOT NULL, PRIMARY KEY(ride_id, user_id));
+            CREATE TABLE IF NOT EXISTS rt_waypoint_suggestions(id INTEGER PRIMARY KEY AUTOINCREMENT, ride_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL, point TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS rt_waypoint_suggestions_ride ON rt_waypoint_suggestions(ride_id);
 
             CREATE TRIGGER IF NOT EXISTS rt_item_removed AFTER DELETE ON rt_ride_items BEGIN
                 DELETE FROM rt_item_carriers WHERE item_id=OLD.id;
@@ -481,14 +519,17 @@ class Tribe:
         if not meetup_in:
             raise ApiError(400, "Meetup is required.")
         meetup = {"point": _pt(meetup_in.get("point"), "Meetup"), "label": str(meetup_in.get("label", "Meetup"))[:60]}
+        ids = {c["id"] for c in self.cands(uid)}
         stops_in = get("stops", json.loads(existing["stops"]) if existing else [])
-        stops = [{"point": _pt(s.get("point"), "Stop"), "label": str(s.get("label", "Stop"))[:60]} for s in (stops_in or [])][:10]
+        stops = [_validate_stop(s, "Stop", ids) for s in (stops_in or [])][:MAX_STOPS]
+        _validate_road_pairs(stops)
         dest_in = get("destination", json.loads(existing["destination"]) if existing and existing["destination"] else None)
+        if dest_in and dest_in.get("road_id") is not None:
+            raise ApiError(400, "A twisty-road waypoint pair can't be the destination; finish on a plain stop instead.")
         dest = {"point": _pt(dest_in.get("point"), "Destination"), "label": str(dest_in.get("label", "Destination"))[:60]} if dest_in else None
         roads = _normalize_roads(get("roads", json.loads(existing["roads"]) if existing else []))
         if roads and not RIDE_TYPES[rtype]["roads"]:
             raise ApiError(400, f"{RIDE_TYPES[rtype]['label']} rides do not use chosen roads.")
-        ids = {c["id"] for c in self.cands(uid)}
         if any(e["id"] not in ids for e in roads):
             raise ApiError(400, "Unknown road.")
         depart_at = _parse_depart_at(get("depart_at", existing["depart_at"] if existing else None))
@@ -524,6 +565,50 @@ class Tribe:
             raise ApiError(403, "Only the organizer can do this.")
         return r
 
+    def suggest_waypoint(self, viewer, rid, point, label):
+        """Any attendee who RSVP'd yes or maybe (not just invited, not just able to see an open ride) can propose
+        a waypoint; it goes into a pending queue the organizer reviews, never straight into the real itinerary."""
+        with self.s.lock:
+            self._ride(viewer, rid)
+            row = self.s.one("SELECT rsvp FROM rt_attendees WHERE ride_id=? AND user_id=?", rid, viewer)
+            if not row or row["rsvp"] not in ("yes", "maybe"):
+                raise ApiError(403, "RSVP yes or maybe to suggest a waypoint.")
+            if self.s.one("SELECT COUNT(*) c FROM rt_waypoint_suggestions WHERE ride_id=?", rid)["c"] >= MAX_SUGGESTIONS:
+                raise ApiError(400, f"At most {MAX_SUGGESTIONS} pending suggestions per ride.")
+            pt = _pt(point, "Waypoint")
+            label = str(label or "Suggested stop").strip()[:MAX_SUGGESTION_LABEL]
+            cur = self.s.x("INSERT INTO rt_waypoint_suggestions(ride_id, user_id, point, label, created) VALUES(?,?,?,?,?)",
+                           rid, viewer, json.dumps(pt), label, int(time.time()))
+            return {"id": cur.lastrowid}
+
+    def waypoint_suggestions(self, viewer, rid):
+        self._organizer_ride(viewer, rid)
+        rows = self.s.q("""SELECT s.id, s.point, s.label, COALESCE(NULLIF(p.display_name, ''), u.username) AS suggested_by
+                           FROM rt_waypoint_suggestions s JOIN users u ON u.id=s.user_id
+                           LEFT JOIN rt_profiles p ON p.user_id=s.user_id
+                           WHERE s.ride_id=? ORDER BY s.created""", rid)
+        return [{"id": r["id"], "point": json.loads(r["point"]), "label": r["label"], "suggested_by": r["suggested_by"]} for r in rows]
+
+    def approve_waypoint_suggestion(self, viewer, rid, suggestion_id):
+        with self.s.lock:
+            r = self._organizer_ride(viewer, rid)
+            row = self.s.one("SELECT * FROM rt_waypoint_suggestions WHERE id=? AND ride_id=?", suggestion_id, rid)
+            if not row:
+                raise ApiError(404, "No such suggestion.")
+            stops = json.loads(r["stops"])
+            if len(stops) >= MAX_STOPS:
+                raise ApiError(400, f"At most {MAX_STOPS} waypoints per ride; remove one before approving this.")
+            stops.append({"point": json.loads(row["point"]), "label": row["label"]})
+            self.s.x("UPDATE rt_rides SET stops=? WHERE id=?", json.dumps(stops), rid)
+            self.s.x("DELETE FROM rt_waypoint_suggestions WHERE id=?", suggestion_id)
+        return self.ride_view(viewer, rid)
+
+    def decline_waypoint_suggestion(self, viewer, rid, suggestion_id):
+        with self.s.lock:
+            self._organizer_ride(viewer, rid)
+            self.s.x("DELETE FROM rt_waypoint_suggestions WHERE id=? AND ride_id=?", suggestion_id, rid)
+        return {"ok": True}
+
     def update_ride(self, viewer, rid, req):
         """Full itinerary edit: title, type, date, departure time, meetup, waypoints, destination, roads.
         Attendees and their RSVPs are untouched; this MVP sends no notification of what changed."""
@@ -550,6 +635,7 @@ class Tribe:
             self.s.x("DELETE FROM rt_ride_items WHERE ride_id=?", rid)   # trigger cascades rt_item_carriers
             self.s.x("DELETE FROM rt_ride_guidelines WHERE ride_id=?", rid)
             self.s.x("DELETE FROM rt_ride_requests WHERE ride_id=?", rid)
+            self.s.x("DELETE FROM rt_waypoint_suggestions WHERE ride_id=?", rid)
             self.s.x("DELETE FROM rt_attendees WHERE ride_id=?", rid)
             self.s.x("DELETE FROM rt_rides WHERE id=?", rid)
         return {"ok": True}
@@ -689,12 +775,33 @@ class Tribe:
                    "segments": [{"id": e["id"], "flip": e["flip"]} for e in roads], "connectors": rt["connectors"]}
             route = self.build(req, user)
         else:
+            by_id = {c["id"]: c for c in self.cands(user["id"])}
             pts, km, secs_total, parts = [meetup["point"]], 0.0, 0.0, []
-            for s in stops + ([dest] if dest else []):
+            targets = stops + ([dest] if dest else [])
+            i = 0
+            while i < len(targets):
+                s = targets[i]
+                c = by_id.get(s.get("road_id")) if s.get("road_id") is not None else None
+                if c:   # the entry pin of a locked twisty-road waypoint pair; targets[i+1] is its exit pin
+                    line = c["line"] if s["road_end"] == "start" else c["line"][::-1]
+                    mps = (c["metrics"].get("speed_median_mph") or 35) * 0.44704 * 0.85
+                    i0 = len(pts) - 1
+                    co, d, secs = self.gh_route(pts[-1], line[0], "car")
+                    pts += [p[:2] for p in co[1:]]; km += d / 1000; secs_total += secs
+                    parts.append({"kind": "connector", "label": s["label"], "i0": i0, "i1": len(pts) - 1, "km": round(d / 1000, 2), "secs": secs, "ext": False})
+                    i0 = len(pts) - 1
+                    seg_km = sum(_hav_km(a, b) for a, b in zip(line, line[1:]))
+                    seg_secs = (seg_km * 1000) / mps if mps else 0
+                    pts += [p[:2] for p in line[1:]]; km += seg_km; secs_total += seg_secs
+                    parts.append({"kind": "segment", "label": f"{c['name']} {c.get('ref', '')}".strip(), "i0": i0, "i1": len(pts) - 1,
+                                  "km": round(seg_km, 2), "secs": seg_secs, "ext": False})
+                    i += 2
+                    continue
                 i0 = len(pts) - 1
                 co, d, secs = self.gh_route(pts[-1], s["point"], "car")
-                pts += [c[:2] for c in co[1:]]; km += d / 1000; secs_total += secs
+                pts += [p[:2] for p in co[1:]]; km += d / 1000; secs_total += secs
                 parts.append({"kind": "connector", "label": s["label"], "i0": i0, "i1": len(pts) - 1, "km": round(d / 1000, 2), "secs": secs, "ext": False})
+                i += 1
             route = {"points": pts, "parts": parts, "km": round(km, 1), "minutes": round(secs_total / 60)}
         return route
 
@@ -724,12 +831,18 @@ class Tribe:
         if depart_at_epoch is None:
             deferred.append("timed-route weather (set a departure time on the ride to enable)")
         roads = _normalize_roads(json.loads(r["roads"]))
+        stops = json.loads(r["stops"])
         by_id = {c["id"]: c for c in self.cands(r["organizer"])}   # roads were validated against the ORGANIZER's candidates at save time
         road_details = [{"id": e["id"], "flip": e["flip"], "name": by_id[e["id"]]["name"], "ref": by_id[e["id"]].get("ref", ""), "line": by_id[e["id"]]["line"]}
                          for e in roads if e["id"] in by_id]
+        # Geometry for any twisty-road waypoint pair in stops, so the edit form can redraw the preserved line and
+        # offer "swap start/end" without a second round trip -- keyed by road_id since a stop isn't a candidate id.
+        stop_road_ids = {s["road_id"] for s in stops if s.get("road_id") is not None}
+        stop_roads = {str(rid_): {"name": by_id[rid_]["name"], "ref": by_id[rid_].get("ref", ""), "line": by_id[rid_]["line"]}
+                      for rid_ in stop_road_ids if rid_ in by_id}
         out = {"id": r["id"], "title": r["title"], "ride_type": r["ride_type"], "ride_type_note": RIDE_TYPES[r["ride_type"]].get("note"),
-               "date": r["ride_date"], "depart_at": r["depart_at"], "organizer": r["organizer"], "meetup": json.loads(r["meetup"]), "stops": json.loads(r["stops"]),
-               "roads": roads, "road_details": road_details, "destination": json.loads(r["destination"]) if r["destination"] else None,
+               "date": r["ride_date"], "depart_at": r["depart_at"], "organizer": r["organizer"], "meetup": json.loads(r["meetup"]), "stops": stops,
+               "roads": roads, "road_details": road_details, "stop_roads": stop_roads, "destination": json.loads(r["destination"]) if r["destination"] else None,
                "attendees": attendees, "coverage": COVERAGE, "deferred": deferred, "guidelines": self.guidelines_view(viewer, rid),
                "visibility": r["visibility"], "require_approval": bool(r["require_approval"]), "slots": self._slots(rid, r["max_riders"]),
                "mine": mine, "pending": pending}

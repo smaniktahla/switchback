@@ -525,6 +525,8 @@ def rt_get(h, path, qs):
         return RT.equipment_view(u["id"], int(parts[1]))
     if len(parts) == 3 and parts[0] == "rides" and parts[2] == "requests":
         return {"requests": RT.join_requests(u["id"], int(parts[1]))}
+    if len(parts) == 3 and parts[0] == "rides" and parts[2] == "waypoint-suggestions":
+        return {"suggestions": RT.waypoint_suggestions(u["id"], int(parts[1]))}
     if parts == ["roads"]:
         return RT.suggest_roads([qs.get("lon"), qs.get("lat")], qs.get("max_km", 60))
     if parts == ["meta"]:
@@ -580,6 +582,12 @@ def rt_post(h, p, req, u):
         return RT.approve_request(me, int(req["ride"]), int(req["id"]))
     if p == "/api/rt/rides/requests/decline":
         RT.decline_request(me, int(req["ride"]), int(req["id"])); return {"ok": True}
+    if p == "/api/rt/rides/waypoints/suggest":
+        return RT.suggest_waypoint(me, int(req["ride"]), req.get("point"), req.get("label"))
+    if p == "/api/rt/rides/waypoints/approve":
+        return RT.approve_waypoint_suggestion(me, int(req["ride"]), int(req["id"]))
+    if p == "/api/rt/rides/waypoints/decline":
+        RT.decline_waypoint_suggestion(me, int(req["ride"]), int(req["id"])); return {"ok": True}
     if p == "/api/rt/rides/guidelines":
         return RT.add_guideline(me, int(req["ride"]), req.get("text", ""))
     if p == "/api/rt/rides/guidelines/delete":
