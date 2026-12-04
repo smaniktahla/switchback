@@ -25,9 +25,20 @@ label{color:var(--mut);font-size:.85rem}.row{display:flex;gap:.5rem;align-items:
 .startpin{background:#ff8a3d;color:#111;border:2px solid #111;border-radius:6px;font-weight:700;text-align:center;line-height:20px}
 .homepin{background:var(--ok);color:#111;border:2px solid #111;border-radius:50%;font-weight:700;text-align:center;line-height:22px}
 #map{height:320px;border-radius:10px;margin:.5rem 0}#homemap{height:220px;border-radius:10px;margin:.5rem 0}.err{color:var(--bad)}.okc{color:var(--ok)}
+.navtop{display:flex;gap:.5rem;margin-bottom:.5rem}
+.navbig{flex:1;font-size:1.25rem;padding:1rem;border-radius:12px}
+.navbanner{background:#0b0e11;border-radius:10px;font-size:1.3rem;font-weight:700;text-align:center;padding:.8rem;margin-bottom:.5rem}
+.navbanner small{display:block;font-size:.95rem;color:var(--mut);font-weight:400;margin-top:.25rem}
+#navmap{height:60vh;min-height:320px;border-radius:10px}
+.navstep{display:flex;gap:.7rem;align-items:center;padding:.9rem .5rem;border-bottom:1px solid #333b45;font-size:1.05rem}
+.navstep.now{background:#23304a;border-radius:8px;border-bottom-color:transparent}
+.navstep .ic{font-size:1.3rem;flex:0 0 1.6rem;text-align:center}
+.navstep .lbl{flex:1}
+.navstep .km{color:var(--mut);font-size:.9rem;flex:0 0 auto;text-align:right}
+.hide{display:none}
 </style></head><body>
 <header><b>RideTribe</b><small class="mut">on Switchback</small><span id="who"></span></header>
-<nav id="tabs" hidden><button data-t="rides" class="p">Rides</button><button data-t="open">Open rides</button><button data-t="tribe">Tribe</button><button data-t="discover">Discover</button><button data-t="profile">Me</button></nav>
+<nav id="tabs" hidden><button data-t="ride" id="ridetab" hidden>Ride</button><button data-t="rides" class="p">Rides</button><button data-t="open">Open rides</button><button data-t="tribe">Tribe</button><button data-t="discover">Discover</button><button data-t="profile">Me</button></nav>
 <main id="main"></main>
 <script src="/static/vendor/leaflet.js"></script>
 <script>
@@ -87,8 +98,15 @@ async function boot() {
   META = await api("/api/rt/meta"); ME = await api("/api/rt/me");
   $("#who").textContent = ME.display_name; $("#tabs").hidden = false;
   const inv = new URLSearchParams(location.search).get("ride"); if (inv) return ride(+inv);
+  await refreshRideTabVisibility();
   show(TAB);
 }
+function todayLocal() { const d = new Date(), p = n => String(n).padStart(2, "0"); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; }
+async function todaysRides() {
+  const d = await api("/api/rt/rides");
+  return d.rides.filter(r => r.ride_date === todayLocal() && (r.organizer === ME.id || r.rsvp === "yes" || r.rsvp === "maybe"));
+}
+async function refreshRideTabVisibility() { $("#ridetab").hidden = (await todaysRides()).length === 0; }
 function login(st) {
   const tok = new URLSearchParams(location.search).get("invite");
   $("#main").innerHTML = `<div class="card"><h3>${tok ? "Join your friend on RideTribe" : "Sign in"}</h3>
@@ -100,7 +118,11 @@ function login(st) {
   if ($("#su")) $("#su").onclick = async () => { try { await api("/api/rt/signup", creds()); location.reload(); } catch (e) { flash($("#m"), e.message); } };
 }
 document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => show(b.dataset.t));
-function show(t) { TAB = t; document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("p", b.dataset.t === t)); ({rides, open: openRides, tribe, discover, profile})[t](); }
+function show(t) {
+  if (TAB === "ride" && t !== "ride") stopNavWatch();
+  TAB = t; document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("p", b.dataset.t === t));
+  ({ride: rideTab, rides, open: openRides, tribe, discover, profile})[t]();
+}
 
 function riderCard(v, actions = "") {
   const bikes = v.bikes.map(b => `<span class="pill">${esc(b.category)}${b.make_model ? " · " + esc(b.make_model) : ""}</span>`).join("");
@@ -705,6 +727,104 @@ async function equipment(section, ride, mine, organizer) {
 
 let MAP, HOMEMAP;
 const retracePref = {};   // ride id -> rider's own choice of "return the way I came" vs "most direct"; per-viewing only, never saved
+
+// ---------------------------------------------------------------- Ride tab: on-ride nav (map + turn-by-turn)
+// Basic functionality first: a glance-friendly step list built from the ride's own route legs (already labeled
+// server-side) plus a live map and GPS position, so a rider can follow the plan without reading small text while
+// moving. Group voice (Nina/Needle, VoIP) is a separate, much bigger epic -- see design-specs E05/E07/E08 -- and
+// isn't started here.
+let RIDE_SEL = null, NAV_MAP, NAV_WATCH = null, NAV_VIEW = "map";
+function stopNavWatch() { if (NAV_WATCH != null) { navigator.geolocation.clearWatch(NAV_WATCH); NAV_WATCH = null; } }
+function capitalize(s) { return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
+function haversineKm(a, b) {   // a, b are [lon, lat]
+  const R = 6371, rad = d => d * Math.PI / 180;
+  const dLat = rad(b[1] - a[1]), dLon = rad(b[0] - a[0]);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a[1])) * Math.cos(rad(b[1])) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+function nearestStep(steps, here) {
+  let best = 0, bestKm = Infinity;
+  steps.forEach((s, i) => s.points.forEach(p => { const d = haversineKm(p, here); if (d < bestKm) { bestKm = d; best = i; } }));
+  return {index: best, km: bestKm};
+}
+function buildNavSteps(r) {
+  const steps = [];
+  if (r.my_legs && r.my_legs.approach) {
+    steps.push({road: false, icon: "➜", label: `Ride to the meetup — ${r.meetup.label}`, points: r.my_legs.approach.points, km: r.my_legs.approach.km, minutes: r.my_legs.approach.minutes});
+  }
+  for (const p of r.group_route.parts || []) {
+    const minutes = p.min != null ? p.min : Math.round((p.secs || 0) / 60);
+    const road = p.kind !== "connector";
+    steps.push({road, icon: road ? "🛣" : "➜", label: capitalize(p.label), points: r.group_route.points.slice(p.i0, p.i1 + 1), km: p.km, minutes});
+  }
+  if (r.my_legs && !r.my_legs.note) {
+    const useRetrace = !!(retracePref[r.id] && r.my_legs.return_retrace);
+    const ret = useRetrace ? r.my_legs.return_retrace : r.my_legs.return;
+    steps.push({road: false, icon: "➜", label: r.destination ? `Ride to ${r.destination.label}` : "Ride home", points: ret.points, km: ret.km, minutes: ret.minutes});
+  }
+  return steps;
+}
+function renderNavSteps(el, steps, current) {
+  el.innerHTML = steps.map((s, i) => `<div class="navstep${i === current ? " now" : ""}"><span class="ic">${s.icon}</span>
+    <span class="lbl">${esc(s.label)}</span><span class="km">${dist(s.km)}${s.minutes != null ? " · ~" + Math.round(s.minutes) + " min" : ""}</span></div>`).join("");
+}
+function updateNavBanner(steps, here) {
+  const banner = $("#navbanner"); if (!banner) return;
+  if (!here) { banner.innerHTML = `Getting your location…<small>Steps and map still work without it.</small>`; return steps.length ? 0 : -1; }
+  const {index} = nearestStep(steps, here);
+  const now = steps[index], next = steps[index + 1];
+  banner.innerHTML = `${esc(now.label)}<small>${next ? "Next: " + esc(next.label) + " · " + dist(next.km) : "Last leg"}</small>`;
+  return index;
+}
+function initNavMap(steps, r) {
+  if (NAV_MAP) { NAV_MAP.remove(); NAV_MAP = null; }
+  NAV_MAP = L.map("navmap"); L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom: 18, attribution: "© OpenStreetMap contributors"}).addTo(NAV_MAP);
+  const ll = pts => pts.map(p => [p[1], p[0]]);
+  const lines = steps.map(s => L.polyline(ll(s.points), {
+    color: s.road ? "#ff8a3d" : "#4cc38a", weight: s.road ? 5 : 4, dashArray: s.road ? null : "6 6",
+  }).addTo(NAV_MAP));
+  L.circleMarker([r.meetup.point[1], r.meetup.point[0]], {radius: 8, color: "#111", fillColor: "#ff8a3d", fillOpacity: 1, weight: 3}).addTo(NAV_MAP).bindTooltip(esc(r.meetup.label));
+  const b = lines[0].getBounds(); lines.forEach(l => b.extend(l.getBounds())); NAV_MAP.fitBounds(b, {padding: [20, 20]});
+  let youMarker = null;
+  return here => {
+    if (!here) return;
+    if (youMarker) youMarker.setLatLng([here[1], here[0]]); else youMarker = L.circleMarker([here[1], here[0]], {radius: 9, color: "#111", fillColor: "#3da9ff", fillOpacity: 1, weight: 3}).addTo(NAV_MAP);
+  };
+}
+async function renderNav(el, id) {
+  stopNavWatch();
+  el.innerHTML = `<p class="mut">Loading…</p>`;
+  let r; try { r = await api(`/api/rt/rides/${id}`); } catch (e) { el.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  const steps = buildNavSteps(r);
+  el.innerHTML = `
+    <div class="navtop"><button class="p navbig" id="navrecenter">Recenter</button><button class="navbig" id="navtoggle">${NAV_VIEW === "map" ? "Steps" : "Map"}</button></div>
+    <div id="navbanner" class="navbanner">Getting your location…<small>Steps and map still work without it.</small></div>
+    <div id="navmap" class="${NAV_VIEW === "map" ? "" : "hide"}"></div>
+    <div id="navsteps" class="${NAV_VIEW === "steps" ? "" : "hide"}"></div>`;
+  renderNavSteps($("#navsteps"), steps, -1);
+  const placeYou = initNavMap(steps, r);
+  let lastHere = null;
+  $("#navrecenter").onclick = () => { if (NAV_MAP) initNavMap(steps, r); if (lastHere) placeYou(lastHere); };
+  $("#navtoggle").onclick = () => { NAV_VIEW = NAV_VIEW === "map" ? "steps" : "map"; renderNav(el, id); };
+  if (!navigator.geolocation) { $("#navbanner").innerHTML = `No location on this device.<small>Steps and map still work without it.</small>`; return; }
+  NAV_WATCH = navigator.geolocation.watchPosition(pos => {
+    lastHere = [+pos.coords.longitude.toFixed(5), +pos.coords.latitude.toFixed(5)];
+    const current = updateNavBanner(steps, lastHere);
+    renderNavSteps($("#navsteps"), steps, current);
+    placeYou(lastHere);
+  }, () => { $("#navbanner").innerHTML = `Location unavailable.<small>Steps and map still work without it.</small>`; },
+  {enableHighAccuracy: true, maximumAge: 5000, timeout: 15000});
+}
+async function rideTab() {
+  const m = $("#main"); m.innerHTML = `<p class="mut">Loading…</p>`;
+  const todays = await todaysRides();
+  if (!todays.length) { m.innerHTML = `<p class="mut">No ride today.</p>`; return; }
+  if (!RIDE_SEL || !todays.some(r => r.id === RIDE_SEL)) RIDE_SEL = todays[0].id;
+  m.innerHTML = (todays.length > 1 ? `<div class="row">${todays.map(r => `<button data-sel="${r.id}" class="${r.id === RIDE_SEL ? "p" : ""}" style="flex:0 0 auto">${esc(r.title)}</button>`).join("")}</div>` : "")
+    + `<div id="navbody"></div>`;
+  if (todays.length > 1) m.querySelectorAll("[data-sel]").forEach(b => b.onclick = () => { RIDE_SEL = +b.dataset.sel; rideTab(); });
+  await renderNav($("#navbody"), RIDE_SEL);
+}
 async function ride(id) {
   const m = $("#main"); m.innerHTML = `<p class="mut">Loading ride…</p>`;
   let r; try { r = await api(`/api/rt/rides/${id}`); } catch (e) { m.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
