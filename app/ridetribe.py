@@ -35,6 +35,14 @@ RSVP = ("invited", "yes", "maybe", "no")
 ITEM_KINDS = ("inflator", "tire_repair", "first_aid", "tools", "jump_starter", "snacks", "water", "charging", "custom")
 CARRIER_STATES = ("offered", "assigned", "confirmed", "declined", "unavailable")
 COVERAGE = "Twisty-road discovery covers selected VA/MD/WV roads within about 110 miles of Washington, DC. Not nationwide."
+GUIDELINE_PRESETS = (   # suggestions, not instructions; organizer picks what actually applies to a given ride
+    "Ride staggered for better following distance and sightlines.",
+    "Experienced riders with comms take point and tail, keeping an eye on less experienced riders.",
+    "Signal upcoming turns and exits early, especially for anyone without comms.",
+    "Pass back hand signals for hazards — police, debris, animals, anything unexpected in the road.",
+)
+MAX_GUIDELINES = 20
+MAX_GUIDELINE_LEN = 140
 
 
 def _pt(v, what):
@@ -127,6 +135,9 @@ class Tribe:
             CREATE INDEX IF NOT EXISTS rt_ride_items_ride ON rt_ride_items(ride_id);
             CREATE TABLE IF NOT EXISTS rt_item_carriers(item_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
                 state TEXT NOT NULL, qty INTEGER NOT NULL DEFAULT 1, updated INTEGER NOT NULL, PRIMARY KEY(item_id, user_id));
+            CREATE TABLE IF NOT EXISTS rt_ride_guidelines(id INTEGER PRIMARY KEY AUTOINCREMENT, ride_id INTEGER NOT NULL,
+                text TEXT NOT NULL, created INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS rt_ride_guidelines_ride ON rt_ride_guidelines(ride_id);
 
             CREATE TRIGGER IF NOT EXISTS rt_item_removed AFTER DELETE ON rt_ride_items BEGIN
                 DELETE FROM rt_item_carriers WHERE item_id=OLD.id;
@@ -144,6 +155,8 @@ class Tribe:
         # Migration for installs created before weather/depart_at (weather-intelligence.md): add the column if missing.
         if "depart_at" not in {r["name"] for r in store.db.execute("PRAGMA table_info(rt_rides)")}:
             store.db.execute("ALTER TABLE rt_rides ADD COLUMN depart_at TEXT")
+        if "ride_guidelines" not in {r["name"] for r in store.db.execute("PRAGMA table_info(rt_profiles)")}:
+            store.db.execute("ALTER TABLE rt_profiles ADD COLUMN ride_guidelines TEXT NOT NULL DEFAULT '[]'")
 
     # ---------------------------------------------------------------- relationships
     def blocked(self, a, b):
@@ -169,7 +182,8 @@ class Tribe:
     # ---------------------------------------------------------------- profiles
     def _prof(self, uid):
         r = self.s.one("SELECT * FROM rt_profiles WHERE user_id=?", uid)
-        return dict(r) if r else {"user_id": uid, "display_name": "", "discoverable": 0, "styles": "[]", "dist_min_km": None, "dist_max_km": None, "home": None, "new": True}
+        return dict(r) if r else {"user_id": uid, "display_name": "", "discoverable": 0, "styles": "[]", "dist_min_km": None, "dist_max_km": None,
+                                   "home": None, "ride_guidelines": "[]", "new": True}
 
     def profile_view(self, viewer, uid):
         """What `viewer` may see of `uid`. The single place that decides field visibility."""
@@ -187,6 +201,22 @@ class Tribe:
         if me:
             out["discoverable"] = bool(p["discoverable"])
             out["grants_given"] = [dict(r) for r in self.s.q("SELECT grantee, field FROM rt_grants WHERE owner=? ORDER BY grantee, field", uid)]
+            out["ride_guidelines"] = json.loads(p["ride_guidelines"])
+        return out
+
+    def _validate_guidelines(self, lst):
+        if not isinstance(lst, list):
+            raise ApiError(400, "Ride guidelines must be a list of text.")
+        out = []
+        for g in lst:
+            g = str(g).strip()
+            if not g:
+                continue
+            if len(g) > MAX_GUIDELINE_LEN:
+                raise ApiError(400, f"Each guideline is at most {MAX_GUIDELINE_LEN} characters.")
+            out.append(g)
+        if len(out) > MAX_GUIDELINES:
+            raise ApiError(400, f"At most {MAX_GUIDELINES} guidelines.")
         return out
 
     def set_profile(self, uid, req):
@@ -205,10 +235,13 @@ class Tribe:
         if "home" in req:
             home = None if req["home"] is None else json.dumps({"point": _pt(req["home"].get("point"), "Home"), "label": str(req["home"].get("label", "Home"))[:60]})
         disc = int(bool(req.get("discoverable", 1 if p.get("new") else p["discoverable"])))   # opt-in: saving a RideTribe profile makes you discoverable unless you say no
-        self.s.x("""INSERT INTO rt_profiles(user_id, display_name, discoverable, styles, dist_min_km, dist_max_km, home, updated) VALUES(?,?,?,?,?,?,?,?)
+        guidelines = self._validate_guidelines(req.get("ride_guidelines", json.loads(p["ride_guidelines"])))
+        self.s.x("""INSERT INTO rt_profiles(user_id, display_name, discoverable, styles, dist_min_km, dist_max_km, home, ride_guidelines, updated)
+                    VALUES(?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(user_id) DO UPDATE SET display_name=excluded.display_name, discoverable=excluded.discoverable, styles=excluded.styles,
-                    dist_min_km=excluded.dist_min_km, dist_max_km=excluded.dist_max_km, home=excluded.home, updated=excluded.updated""",
-                 uid, name, disc, json.dumps(sorted(set(styles))), dmin, dmax, home, int(time.time()))
+                    dist_min_km=excluded.dist_min_km, dist_max_km=excluded.dist_max_km, home=excluded.home, ride_guidelines=excluded.ride_guidelines,
+                    updated=excluded.updated""",
+                 uid, name, disc, json.dumps(sorted(set(styles))), dmin, dmax, home, json.dumps(guidelines), int(time.time()))
         return self.profile_view(uid, uid)
 
     def add_bike(self, uid, req):
@@ -362,6 +395,8 @@ class Tribe:
                            json.dumps(f["destination"]) if f["destination"] else None, int(time.time()),
                            _iso(f["depart_at"]) if f["depart_at"] is not None else None)
             self.s.x("INSERT INTO rt_attendees(ride_id, user_id, rsvp, updated) VALUES(?,?,?,?)", cur.lastrowid, uid, "yes", int(time.time()))
+            for g in json.loads(self._prof(uid)["ride_guidelines"]):   # seed from the organizer's own defaults; editable per ride from here on
+                self.s.x("INSERT INTO rt_ride_guidelines(ride_id, text, created) VALUES(?,?,?)", cur.lastrowid, g, int(time.time()))
         return {"id": cur.lastrowid}
 
     def _organizer_ride(self, viewer, rid):
@@ -392,8 +427,34 @@ class Tribe:
             if others and (not confirm_title or confirm_title.strip() != r["title"]):
                 raise ApiError(400, "Other riders are invited to this ride. Type the exact ride title to confirm deleting it.")
             self.s.x("DELETE FROM rt_ride_items WHERE ride_id=?", rid)   # trigger cascades rt_item_carriers
+            self.s.x("DELETE FROM rt_ride_guidelines WHERE ride_id=?", rid)
             self.s.x("DELETE FROM rt_attendees WHERE ride_id=?", rid)
             self.s.x("DELETE FROM rt_rides WHERE id=?", rid)
+        return {"ok": True}
+
+    def guidelines_view(self, viewer, rid):
+        self._ride(viewer, rid)
+        return [dict(r) for r in self.s.q("SELECT id, text FROM rt_ride_guidelines WHERE ride_id=? ORDER BY id", rid)]
+
+    def add_guideline(self, viewer, rid, text):
+        with self.s.lock:
+            self._organizer_ride(viewer, rid)
+            text = str(text).strip()
+            if not text:
+                raise ApiError(400, "A guideline needs text.")
+            if len(text) > MAX_GUIDELINE_LEN:
+                raise ApiError(400, f"Each guideline is at most {MAX_GUIDELINE_LEN} characters.")
+            if self.s.one("SELECT COUNT(*) c FROM rt_ride_guidelines WHERE ride_id=?", rid)["c"] >= MAX_GUIDELINES:
+                raise ApiError(400, f"At most {MAX_GUIDELINES} guidelines per ride.")
+            cur = self.s.x("INSERT INTO rt_ride_guidelines(ride_id, text, created) VALUES(?,?,?)", rid, text, int(time.time()))
+            return {"id": cur.lastrowid}
+
+    def remove_guideline(self, viewer, rid, gid):
+        with self.s.lock:
+            self._organizer_ride(viewer, rid)
+            if not self.s.one("SELECT 1 FROM rt_ride_guidelines WHERE ride_id=? AND id=?", rid, gid):
+                raise ApiError(404, "No such guideline.")
+            self.s.x("DELETE FROM rt_ride_guidelines WHERE id=?", gid)
         return {"ok": True}
 
     def invite(self, uid, rid, invitee):
@@ -474,7 +535,7 @@ class Tribe:
         out = {"id": r["id"], "title": r["title"], "ride_type": r["ride_type"], "ride_type_note": RIDE_TYPES[r["ride_type"]].get("note"),
                "date": r["ride_date"], "depart_at": r["depart_at"], "organizer": r["organizer"], "meetup": json.loads(r["meetup"]), "stops": json.loads(r["stops"]),
                "roads": roads, "road_details": road_details, "destination": json.loads(r["destination"]) if r["destination"] else None,
-               "attendees": attendees, "coverage": COVERAGE, "deferred": deferred}
+               "attendees": attendees, "coverage": COVERAGE, "deferred": deferred, "guidelines": self.guidelines_view(viewer, rid)}
         if with_route:
             u = self.s.user(r["organizer"])
             route = self._group_route(r, u)
