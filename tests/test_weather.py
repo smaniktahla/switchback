@@ -36,6 +36,7 @@ def test_forecast_beyond_horizon_gives_a_plain_english_reason(monkeypatch):
     assert out["available"] is False
     assert "16 days" in out["reason"]
     assert "start_date" not in out["reason"] and "Parameter" not in out["reason"]   # no raw provider jargon leaks through
+    assert out["reason_code"] == "too_far_out"   # structured, so a caller can detect this case without parsing text
 
 
 def test_other_http_errors_still_surface_the_providers_own_message(monkeypatch):
@@ -46,4 +47,5 @@ def test_other_http_errors_still_surface_the_providers_own_message(monkeypatch):
     weather._CACHE.clear()
     out = weather.forecast(38.9, -77.1, 1765360800)
     assert out["available"] is False
+    assert "reason_code" not in out   # never mistaken for the too-far-out case
     assert "Some other provider error" in out["reason"]

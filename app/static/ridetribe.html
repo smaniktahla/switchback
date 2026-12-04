@@ -542,15 +542,20 @@ async function ride(id) {
   const mine = r.attendees.find(a => a.id === ME.id); const org = r.organizer === ME.id;
   const buddies = org ? (await api("/api/rt/buddies")).buddies.filter(b => b.relationship === "buddy" && !r.attendees.some(a => a.id === b.id)) : [];
   const departed = r.depart_at ? new Date(r.depart_at).toLocaleString([], {dateStyle: "medium", timeStyle: "short"}) : null;
+  const forecastSamples = r.group_route.forecast ? [...r.group_route.forecast,
+    ...(r.my_legs.approach && r.my_legs.approach.forecast ? [...r.my_legs.approach.forecast, ...r.my_legs.return.forecast] : [])] : [];
+  const forecastTooFarOut = forecastSamples.length > 0 && forecastSamples.every(s => s.reason_code === "too_far_out");
   m.innerHTML = `<div class="card"><h3>${esc(r.title)} <span class="pill">${esc(r.ride_type)}</span></h3><p class="mut">${esc(r.date)} · meet at ${esc(r.meetup.label)} · ${dist(r.group_route.km)} group route
     ${r.destination ? " · ends at " + esc(r.destination.label) : " · loop"}${departed ? " · departs " + esc(departed) : ""}</p>${r.ride_type_note ? `<p class="mut">${esc(r.ride_type_note)}</p>` : ""}
     <div id="map"></div><p class="mut">Orange: group route (everyone sees this). Green: your own approach and return, from your home; only you see these.</p>
     ${r.my_legs.note ? `<p class="mut">${esc(r.my_legs.note)}</p>` : `<p class="mut">Your approach ${dist(r.my_legs.approach.km)}, return ${dist(r.my_legs.return.km)}.</p>`}
     <div class="row"><a href="/api/rt/rides/${id}/gpx" download><button>Group GPX</button></a><a href="/api/rt/rides/${id}/gpx?personal=1" download><button class="p">My GPX (with my legs)</button></a></div></div>
-    ${r.group_route.forecast ? `<div class="card"><h4>Weather forecast</h4>
+    ${r.group_route.forecast ? (forecastTooFarOut
+      ? `<div class="card"><h4>Weather forecast</h4><p class="mut">Forecast unavailable — this ride is more than 16 days out. Check back closer to the date.</p></div>`
+      : `<div class="card"><h4>Weather forecast</h4>
       ${r.group_route.forecast.map(forecastRow).join("")}
       ${r.my_legs.approach && r.my_legs.approach.forecast ? `<p class="mut">Your approach / return</p>${r.my_legs.approach.forecast.map(forecastRow).join("")}${r.my_legs.return.forecast.map(forecastRow).join("")}` : ""}
-      <p class="mut">Forecast, not a guarantee — always check conditions before you ride.</p></div>` : ""}
+      <p class="mut">Forecast, not a guarantee — always check conditions before you ride.</p></div>`) : ""}
     <div class="card"><h4>Ride guidelines</h4><p class="mut">Suggestions for the group, not binding on anyone.</p>
       <div id="gdl">${r.guidelines.length ? r.guidelines.map(g => `<div class="row"><span>${esc(g.text)}</span>${org ? `<button data-gdlrm="${g.id}" style="flex:0 0 auto">Remove</button>` : ""}</div>`).join("") : `<p class="mut">None yet.</p>`}</div>
       ${org ? `<div class="row"><input id="gdltext" placeholder="Add a guideline"><button id="gdladd" style="flex:0 0 auto">Add</button></div><div class="chips" id="gdlpresets"></div>` : ""}</div>

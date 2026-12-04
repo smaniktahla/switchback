@@ -140,6 +140,26 @@ def test_provider_outage_is_explicit_not_fabricated(rt):
     assert all("temperature_c" not in s for s in samples)
 
 
+def test_too_far_out_reason_code_reaches_the_api(rt):
+    """The structured reason_code (weather.TooFarOut) must survive ride_view's per-leg forecast samples intact,
+    so the UI can collapse a too-far-out ride to one clean line instead of repeating the message per leg."""
+    m, rt_mod, alice = rt
+    rid = _create_ride(alice, depart_at=DEPART_AT)
+
+    def fake_forecast_too_far(lat, lon, when, timeout=10):
+        return {"available": False, "reason": "This date is too far out — forecasts are only available up to about 16 days ahead. Check back closer to the ride.",
+                "reason_code": "too_far_out", "provider": "synthetic-test", "requested_at": when, "sampled_at": None}
+
+    rt_mod.weather.forecast = fake_forecast_too_far
+    try:
+        st, v = alice.get(f"/api/rt/rides/{rid}")
+    finally:
+        rt_mod.weather.forecast = fake_forecast_ok
+    assert st == 200
+    samples = v["group_route"]["forecast"]
+    assert samples and all(s["reason_code"] == "too_far_out" for s in samples)
+
+
 def test_severe_alert_surfaces_without_any_automatic_ride_change(rt):
     """MVP-D: a severe alert on one leg must be visible, and must never mutate ride state on its own."""
     m, rt_mod, alice = rt
