@@ -570,6 +570,9 @@ async function ride(id) {
       <label><input type="checkbox" id="rsappr" style="width:auto" ${r.require_approval ? "checked" : ""}> Manually approve all new riders?</label>
       <button class="p" id="rssave">Save</button><div id="rsm"></div></div>` : ""}
     ${org && r.visibility === "open" && r.require_approval ? `<div class="card"><h4>Join requests</h4><div id="reqs"><p class="mut">Loading…</p></div></div>` : ""}
+    ${!org && mine && (mine.rsvp === "yes" || mine.rsvp === "maybe") ? `<div class="card"><h4>Suggest a waypoint</h4><p class="mut">Goes to the organizer to add or skip — it won't change the ride itself.</p>
+      <div class="row place"><input id="sgq" placeholder="Search address or place"><button id="sggo" style="flex:0 0 auto">Suggest</button></div><div id="sgm"></div></div>` : ""}
+    ${org ? `<div class="card"><h4>Waypoint suggestions</h4><div id="sugg"><p class="mut">Loading…</p></div></div>` : ""}
     <div class="card"><h4>Running late?</h4><p class="mut">Driving time from YOUR location to each stop, in order — nobody else's position is used or shared. Pick whichever you can still reach.</p>
       <div class="row"><input id="clq" placeholder="Search your current location"><button id="clgo">Search</button><button id="clgeo">Use my location</button></div>
       <div id="catchup"></div></div>
@@ -583,6 +586,12 @@ async function ride(id) {
   m.querySelectorAll("[data-inv]").forEach(b => b.onclick = async () => { await api("/api/rt/rides/invite", {ride: id, id: +b.dataset.inv}); ride(id); });
   $("#back").onclick = () => { history.replaceState(null, "", location.pathname); show("rides"); };
   if ($("#joinbtn")) $("#joinbtn").onclick = async () => { try { await api("/api/rt/rides/join", {ride: id}); ride(id); } catch (e) { alert(e.message); } };
+  if ($("#sggo")) {
+    const doSuggest = async () => { const g = await geocode($("#sgq").value); if (!g) return flash($("#sgm"), "Not found.");
+      try { await api("/api/rt/rides/waypoints/suggest", {ride: id, point: g.point, label: g.label}); $("#sgq").value = ""; flash($("#sgm"), "Suggested — the organizer will review it.", true); }
+      catch (e) { flash($("#sgm"), e.message); } };
+    $("#sggo").onclick = doSuggest; $("#sgq").onkeydown = e => { if (e.key === "Enter") doSuggest(); };
+  }
   if (org) {
     $("#rssave").onclick = async () => { try {
       await api("/api/rt/rides/update", {ride: id, visibility: $("#rsopen").checked ? "open" : "private",
@@ -594,6 +603,14 @@ async function ride(id) {
         : `<p class="mut">No pending requests.</p>`;
       $("#reqs").querySelectorAll("[data-apr]").forEach(b => b.onclick = async () => { try { await api("/api/rt/rides/requests/approve", {ride: id, id: +b.dataset.apr}); ride(id); } catch (e) { alert(e.message); } });
       $("#reqs").querySelectorAll("[data-dcl]").forEach(b => b.onclick = async () => { await api("/api/rt/rides/requests/decline", {ride: id, id: +b.dataset.dcl}); ride(id); });
+    })();
+    (async () => {
+      const suggestions = (await api(`/api/rt/rides/${id}/waypoint-suggestions`)).suggestions;
+      $("#sugg").innerHTML = suggestions.length ? suggestions.map(s => `<div class="row"><span><b>${esc(s.label)}</b> <span class="mut">suggested by ${esc(s.suggested_by)}</span></span>
+        <button data-sugapr="${s.id}" style="flex:0 0 auto">Add to ride</button><button data-sugdcl="${s.id}" style="flex:0 0 auto">Skip</button></div>`).join("")
+        : `<p class="mut">No pending suggestions.</p>`;
+      $("#sugg").querySelectorAll("[data-sugapr]").forEach(b => b.onclick = async () => { try { await api("/api/rt/rides/waypoints/approve", {ride: id, id: +b.dataset.sugapr}); ride(id); } catch (e) { alert(e.message); } });
+      $("#sugg").querySelectorAll("[data-sugdcl]").forEach(b => b.onclick = async () => { await api("/api/rt/rides/waypoints/decline", {ride: id, id: +b.dataset.sugdcl}); ride(id); });
     })();
     $("[data-editride]").onclick = () => newRide(id);
     $("[data-delride]").onclick = () => deleteRide(id, r.title, () => { history.replaceState(null, "", location.pathname); show("rides"); });
