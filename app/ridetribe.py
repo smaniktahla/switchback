@@ -43,6 +43,8 @@ GUIDELINE_PRESETS = (   # suggestions, not instructions; organizer picks what ac
 )
 MAX_GUIDELINES = 20
 MAX_GUIDELINE_LEN = 140
+VISIBILITIES = ("private", "open")
+MAX_RIDE_SLOTS = 200
 
 
 def _pt(v, what):
@@ -138,6 +140,8 @@ class Tribe:
             CREATE TABLE IF NOT EXISTS rt_ride_guidelines(id INTEGER PRIMARY KEY AUTOINCREMENT, ride_id INTEGER NOT NULL,
                 text TEXT NOT NULL, created INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS rt_ride_guidelines_ride ON rt_ride_guidelines(ride_id);
+            CREATE TABLE IF NOT EXISTS rt_ride_requests(ride_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+                created INTEGER NOT NULL, PRIMARY KEY(ride_id, user_id));
 
             CREATE TRIGGER IF NOT EXISTS rt_item_removed AFTER DELETE ON rt_ride_items BEGIN
                 DELETE FROM rt_item_carriers WHERE item_id=OLD.id;
@@ -157,6 +161,13 @@ class Tribe:
             store.db.execute("ALTER TABLE rt_rides ADD COLUMN depart_at TEXT")
         if "ride_guidelines" not in {r["name"] for r in store.db.execute("PRAGMA table_info(rt_profiles)")}:
             store.db.execute("ALTER TABLE rt_profiles ADD COLUMN ride_guidelines TEXT NOT NULL DEFAULT '[]'")
+        rt_rides_cols = {r["name"] for r in store.db.execute("PRAGMA table_info(rt_rides)")}
+        if "visibility" not in rt_rides_cols:
+            store.db.execute("ALTER TABLE rt_rides ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private'")
+        if "max_riders" not in rt_rides_cols:
+            store.db.execute("ALTER TABLE rt_rides ADD COLUMN max_riders INTEGER")
+        if "require_approval" not in rt_rides_cols:
+            store.db.execute("ALTER TABLE rt_rides ADD COLUMN require_approval INTEGER NOT NULL DEFAULT 0")
 
     # ---------------------------------------------------------------- relationships
     def blocked(self, a, b):
@@ -189,7 +200,8 @@ class Tribe:
         """What `viewer` may see of `uid`. The single place that decides field visibility."""
         u = self._visible_user(viewer, uid)
         p = self._prof(uid); me = viewer == uid; rel = "self" if me else self.buddy_status(viewer, uid)
-        if not me and not p["discoverable"] and rel != "buddy" and not self._share_ride(viewer, uid):
+        if (not me and not p["discoverable"] and rel != "buddy" and not self._share_ride(viewer, uid)
+                and not self._organizer_of_pending_request(viewer, uid)):
             raise ApiError(404, "No such rider.")
         bikes = [dict(r) for r in self.s.q("SELECT id, category, make_model FROM rt_bikes WHERE user_id=? ORDER BY id", uid)]
         show_models = me or (rel == "buddy" and self.granted(uid, viewer, "bike_models"))
@@ -312,6 +324,9 @@ class Tribe:
             self.s.x("""DELETE FROM rt_attendees
                         WHERE (user_id=? AND ride_id IN (SELECT id FROM rt_rides WHERE organizer=?))
                            OR (user_id=? AND ride_id IN (SELECT id FROM rt_rides WHERE organizer=?))""", b, a, a, b)
+            self.s.x("""DELETE FROM rt_ride_requests
+                        WHERE (user_id=? AND ride_id IN (SELECT id FROM rt_rides WHERE organizer=?))
+                           OR (user_id=? AND ride_id IN (SELECT id FROM rt_rides WHERE organizer=?))""", b, a, a, b)
         return {"status": "blocked"}
 
     def unblock(self, a, b):
@@ -342,11 +357,28 @@ class Tribe:
     def _share_ride(self, a, b):
         return bool(self.s.one("""SELECT 1 FROM rt_attendees x JOIN rt_attendees y ON x.ride_id=y.ride_id WHERE x.user_id=? AND y.user_id=?""", a, b))
 
+    def _organizer_of_pending_request(self, organizer, requester):
+        """True once `requester` has asked to join a ride `organizer` runs. Requesting to join is itself a signal
+        of consent to be seen by that organizer for that decision, so it's a narrow, one-directional exception to
+        the normal discoverable/buddy visibility gate -- never a general grant, and never visible to anyone else."""
+        return bool(self.s.one("""SELECT 1 FROM rt_ride_requests q JOIN rt_rides r ON r.id=q.ride_id
+                                  WHERE r.organizer=? AND q.user_id=?""", organizer, requester))
+
     def _ride(self, viewer, rid):
+        """Visible if you're on it, or it's open to any registered rider and its organizer hasn't blocked you
+        (or you them). Not invited, and not open, looks identical to not existing."""
         r = self.s.one("SELECT * FROM rt_rides WHERE id=?", rid)
-        if not r or not self.s.one("SELECT 1 FROM rt_attendees WHERE ride_id=? AND user_id=?", rid, viewer):
-            raise ApiError(404, "No such ride.")        # not invited looks identical to not existing
-        return r
+        if not r:
+            raise ApiError(404, "No such ride.")
+        if self.s.one("SELECT 1 FROM rt_attendees WHERE ride_id=? AND user_id=?", rid, viewer):
+            return r
+        if r["visibility"] == "open" and not self.blocked(viewer, r["organizer"]):
+            return r
+        raise ApiError(404, "No such ride.")
+
+    def _slots(self, rid, max_riders):
+        filled = self.s.one("SELECT COUNT(*) c FROM rt_attendees WHERE ride_id=? AND rsvp<>'no'", rid)["c"]
+        return {"filled": filled, "max": max_riders, "available": None if max_riders is None else max(0, max_riders - filled)}
 
     def suggest_roads(self, near, max_km=60, limit=15):
         near = _pt(near, "Near"); out = []
@@ -383,17 +415,26 @@ class Tribe:
             raise ApiError(400, "Unknown road.")
         depart_at = _parse_depart_at(get("depart_at", existing["depart_at"] if existing else None))
         ride_date = str(get("date", existing["ride_date"] if existing else ""))[:20]
+        visibility = get("visibility", existing["visibility"] if existing else "private")
+        if visibility not in VISIBILITIES:
+            raise ApiError(400, f"Visibility must be one of {VISIBILITIES}.")
+        max_riders = get("max_riders", existing["max_riders"] if existing else None)
+        if max_riders is not None and (type(max_riders) is not int or not 1 <= max_riders <= MAX_RIDE_SLOTS):
+            raise ApiError(400, f"Max riders must be a whole number from 1 to {MAX_RIDE_SLOTS}.")
+        require_approval = bool(get("require_approval", bool(existing["require_approval"]) if existing else False))
         return {"title": title, "ride_type": rtype, "ride_date": ride_date, "meetup": meetup, "stops": stops,
-                "destination": dest, "roads": roads, "depart_at": depart_at}
+                "destination": dest, "roads": roads, "depart_at": depart_at, "visibility": visibility,
+                "max_riders": max_riders, "require_approval": require_approval}
 
     def create_ride(self, uid, req):
         f = self._validate_ride_fields(uid, req)
         with self.s.lock:
-            cur = self.s.x("""INSERT INTO rt_rides(organizer, title, ride_type, ride_date, meetup, stops, roads, destination, created, depart_at)
-                              VALUES(?,?,?,?,?,?,?,?,?,?)""",
+            cur = self.s.x("""INSERT INTO rt_rides(organizer, title, ride_type, ride_date, meetup, stops, roads, destination, created, depart_at,
+                              visibility, max_riders, require_approval) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                            uid, f["title"], f["ride_type"], f["ride_date"], json.dumps(f["meetup"]), json.dumps(f["stops"]), json.dumps(f["roads"]),
                            json.dumps(f["destination"]) if f["destination"] else None, int(time.time()),
-                           _iso(f["depart_at"]) if f["depart_at"] is not None else None)
+                           _iso(f["depart_at"]) if f["depart_at"] is not None else None,
+                           f["visibility"], f["max_riders"], int(f["require_approval"]))
             self.s.x("INSERT INTO rt_attendees(ride_id, user_id, rsvp, updated) VALUES(?,?,?,?)", cur.lastrowid, uid, "yes", int(time.time()))
             for g in json.loads(self._prof(uid)["ride_guidelines"]):   # seed from the organizer's own defaults; editable per ride from here on
                 self.s.x("INSERT INTO rt_ride_guidelines(ride_id, text, created) VALUES(?,?,?)", cur.lastrowid, g, int(time.time()))
@@ -411,10 +452,12 @@ class Tribe:
         with self.s.lock:
             r = self._organizer_ride(viewer, rid)
             f = self._validate_ride_fields(viewer, req, existing=r)
-            self.s.x("""UPDATE rt_rides SET title=?, ride_type=?, ride_date=?, meetup=?, stops=?, roads=?, destination=?, depart_at=? WHERE id=?""",
+            self.s.x("""UPDATE rt_rides SET title=?, ride_type=?, ride_date=?, meetup=?, stops=?, roads=?, destination=?, depart_at=?,
+                        visibility=?, max_riders=?, require_approval=? WHERE id=?""",
                      f["title"], f["ride_type"], f["ride_date"], json.dumps(f["meetup"]), json.dumps(f["stops"]), json.dumps(f["roads"]),
                      json.dumps(f["destination"]) if f["destination"] else None,
-                     _iso(f["depart_at"]) if f["depart_at"] is not None else None, rid)
+                     _iso(f["depart_at"]) if f["depart_at"] is not None else None,
+                     f["visibility"], f["max_riders"], int(f["require_approval"]), rid)
         return self.ride_view(viewer, rid)
 
     def delete_ride(self, viewer, rid, confirm_title=None):
@@ -428,6 +471,7 @@ class Tribe:
                 raise ApiError(400, "Other riders are invited to this ride. Type the exact ride title to confirm deleting it.")
             self.s.x("DELETE FROM rt_ride_items WHERE ride_id=?", rid)   # trigger cascades rt_item_carriers
             self.s.x("DELETE FROM rt_ride_guidelines WHERE ride_id=?", rid)
+            self.s.x("DELETE FROM rt_ride_requests WHERE ride_id=?", rid)
             self.s.x("DELETE FROM rt_attendees WHERE ride_id=?", rid)
             self.s.x("DELETE FROM rt_rides WHERE id=?", rid)
         return {"ok": True}
@@ -465,6 +509,7 @@ class Tribe:
             if self.buddy_status(uid, invitee) != "buddy":
                 raise ApiError(403, "Invite buddies only.")
             self.s.x("INSERT OR IGNORE INTO rt_attendees(ride_id, user_id, rsvp, updated) VALUES(?,?,?,?)", rid, invitee, "invited", int(time.time()))
+            self.s.x("DELETE FROM rt_ride_requests WHERE ride_id=? AND user_id=?", rid, invitee)   # a direct invite supersedes any pending join request
         return {"ok": True}
 
     def rsvp(self, uid, rid, answer):
@@ -472,6 +517,70 @@ class Tribe:
         if answer not in ("yes", "maybe", "no"):
             raise ApiError(400, "RSVP is yes, maybe or no.")
         self.s.x("UPDATE rt_attendees SET rsvp=?, updated=? WHERE ride_id=? AND user_id=?", answer, int(time.time()), rid, uid)
+        return {"ok": True}
+
+    # ---------------------------------------------------------------- open rides: discovery, join, approval
+    def open_rides(self, viewer):
+        rows = self.s.q("""SELECT r.*, COALESCE(NULLIF(p.display_name, ''), u.username) AS organizer_name
+                           FROM rt_rides r JOIN users u ON u.id=r.organizer LEFT JOIN rt_profiles p ON p.user_id=r.organizer
+                           WHERE r.visibility='open' AND NOT EXISTS (
+                               SELECT 1 FROM rt_blocks b WHERE (b.blocker=? AND b.blocked=r.organizer) OR (b.blocked=? AND b.blocker=r.organizer))
+                           ORDER BY r.ride_date, r.id""", viewer, viewer)
+        out = []
+        for r in rows:
+            mine = bool(self.s.one("SELECT 1 FROM rt_attendees WHERE ride_id=? AND user_id=?", r["id"], viewer))
+            pending = bool(self.s.one("SELECT 1 FROM rt_ride_requests WHERE ride_id=? AND user_id=?", r["id"], viewer))
+            out.append({"id": r["id"], "title": r["title"], "ride_type": r["ride_type"], "date": r["ride_date"],
+                        "organizer_name": r["organizer_name"], "meetup_label": json.loads(r["meetup"])["label"],
+                        "require_approval": bool(r["require_approval"]), "slots": self._slots(r["id"], r["max_riders"]),
+                        "mine": mine, "pending": pending})
+        return out
+
+    def request_join(self, viewer, rid):
+        """Self-join (or self-request, if the organizer requires approval) an open ride. Never usable on a private
+        one -- that still only works through an explicit invite."""
+        with self.s.lock:
+            r = self.s.one("SELECT * FROM rt_rides WHERE id=?", rid)
+            if not r or r["visibility"] != "open" or self.blocked(viewer, r["organizer"]):
+                raise ApiError(404, "No such ride.")
+            if self.s.one("SELECT 1 FROM rt_attendees WHERE ride_id=? AND user_id=?", rid, viewer):
+                raise ApiError(400, "You're already on this ride.")
+            if self._slots(rid, r["max_riders"])["available"] == 0:
+                raise ApiError(400, "This ride is full.")
+            if r["require_approval"]:
+                self.s.x("INSERT OR IGNORE INTO rt_ride_requests(ride_id, user_id, created) VALUES(?,?,?)", rid, viewer, int(time.time()))
+                return {"status": "pending"}
+            self.s.x("INSERT INTO rt_attendees(ride_id, user_id, rsvp, updated) VALUES(?,?,?,?)", rid, viewer, "yes", int(time.time()))
+            return {"status": "joined"}
+
+    def join_requests(self, viewer, rid):
+        """Organizer only. Each pending requester's profile, exactly as that rider's own privacy settings show it
+        to this organizer (alias-first unless they're discoverable, a buddy, or already share another ride) --
+        the same rules as anywhere else a rider's profile is viewed, never a special unmasked view."""
+        self._organizer_ride(viewer, rid)
+        out = []
+        for row in self.s.q("SELECT user_id FROM rt_ride_requests WHERE ride_id=? ORDER BY created", rid):
+            try:
+                out.append(self.profile_view(viewer, row["user_id"]))
+            except ApiError:
+                continue   # the requester became invisible (disabled, or blocked since requesting)
+        return out
+
+    def approve_request(self, viewer, rid, user_id):
+        with self.s.lock:
+            r = self._organizer_ride(viewer, rid)
+            if not self.s.one("SELECT 1 FROM rt_ride_requests WHERE ride_id=? AND user_id=?", rid, user_id):
+                raise ApiError(404, "No such request.")
+            if self._slots(rid, r["max_riders"])["available"] == 0:
+                raise ApiError(400, "This ride is full.")
+            self.s.x("DELETE FROM rt_ride_requests WHERE ride_id=? AND user_id=?", rid, user_id)
+            self.s.x("INSERT OR IGNORE INTO rt_attendees(ride_id, user_id, rsvp, updated) VALUES(?,?,?,?)", rid, user_id, "yes", int(time.time()))
+        return {"ok": True}
+
+    def decline_request(self, viewer, rid, user_id):
+        with self.s.lock:
+            self._organizer_ride(viewer, rid)
+            self.s.x("DELETE FROM rt_ride_requests WHERE ride_id=? AND user_id=?", rid, user_id)
         return {"ok": True}
 
     def catchup(self, uid, rid, point):
@@ -523,8 +632,14 @@ class Tribe:
         r = self._ride(viewer, rid)
         attendees = []
         for a in self._visible_attendees(viewer, rid):
-            v = self.profile_view(viewer, a["user_id"]); v.pop("home", None)      # a ride never exposes anyone's home
+            try:
+                v = self.profile_view(viewer, a["user_id"])    # a non-discoverable, non-buddy rider is invisible to a
+            except ApiError:                                   # prospective (not-yet-joined) viewer of an open ride; skip rather than 404 the whole page
+                continue
+            v.pop("home", None)      # a ride never exposes anyone's home
             attendees.append({**{k: v[k] for k in ("id", "username", "display_name", "bikes")}, "rsvp": a["rsvp"]})
+        mine = bool(self.s.one("SELECT 1 FROM rt_attendees WHERE ride_id=? AND user_id=?", rid, viewer))
+        pending = bool(self.s.one("SELECT 1 FROM rt_ride_requests WHERE ride_id=? AND user_id=?", rid, viewer))
         depart_at_epoch = _parse_depart_at(r["depart_at"]) if r["depart_at"] else None
         deferred = ["fuel stops"]
         if depart_at_epoch is None:
@@ -535,7 +650,9 @@ class Tribe:
         out = {"id": r["id"], "title": r["title"], "ride_type": r["ride_type"], "ride_type_note": RIDE_TYPES[r["ride_type"]].get("note"),
                "date": r["ride_date"], "depart_at": r["depart_at"], "organizer": r["organizer"], "meetup": json.loads(r["meetup"]), "stops": json.loads(r["stops"]),
                "roads": roads, "road_details": road_details, "destination": json.loads(r["destination"]) if r["destination"] else None,
-               "attendees": attendees, "coverage": COVERAGE, "deferred": deferred, "guidelines": self.guidelines_view(viewer, rid)}
+               "attendees": attendees, "coverage": COVERAGE, "deferred": deferred, "guidelines": self.guidelines_view(viewer, rid),
+               "visibility": r["visibility"], "require_approval": bool(r["require_approval"]), "slots": self._slots(rid, r["max_riders"]),
+               "mine": mine, "pending": pending}
         if with_route:
             u = self.s.user(r["organizer"])
             route = self._group_route(r, u)
@@ -593,8 +710,8 @@ class Tribe:
             self._ride(viewer, rid)
             self._equipment_item(rid, item_id)
             attendee = self.s.one("SELECT rsvp FROM rt_attendees WHERE ride_id=? AND user_id=?", rid, viewer)
-            if attendee["rsvp"] == "no":
-                raise ApiError(400, "Update your RSVP before offering equipment.")
+            if not attendee or attendee["rsvp"] == "no":   # _ride() also allows a non-member preview of an open ride
+                raise ApiError(400, "Join the ride before offering equipment.")
             if type(qty) is not int or not 1 <= qty <= 2**63 - 1:
                 raise ApiError(400, "Offer quantity must be a positive whole number.")
             return self._set_carrier(item_id, viewer, "offered", qty)
