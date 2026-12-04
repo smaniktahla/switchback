@@ -329,6 +329,10 @@ class H(SimpleHTTPRequestHandler):
                 return ok_json(self, {"username": STORE.user(r["user_id"])["username"]})
         except ApiError as e:
             return ok_json(self, {"error": e.msg}, e.status)
+        except Exception as e:
+            # Mirrors do_POST's catch-all: an uncaught exception here used to crash the connection mid-response,
+            # which browsers report as a bare "NetworkError" with no indication of what actually went wrong.
+            return ok_json(self, {"error": str(e)}, 400)
         if path in ("/", ""):
             self.send_response(302); self.send_header("Location", "/static/index.html"); self.end_headers(); return
         if not path.startswith("/static/"):         # only the web UI is public; data and code are not
@@ -478,7 +482,10 @@ def rt_get(h, path, qs):
     if parts == ["rides"]:
         return {"rides": RT.my_rides(u["id"])}
     if len(parts) == 2 and parts[0] == "rides":
-        return RT.ride_view(u["id"], int(parts[1]))
+        # ?route=0: skip route/forecast computation (editing only needs the saved fields, and this keeps the
+        # edit form reachable even for a ride whose route currently fails to compute, e.g. a waypoint GraphHopper
+        # can't route to -- otherwise there'd be no way to load the form and fix it).
+        return RT.ride_view(u["id"], int(parts[1]), with_route=qs.get("route") != "0")
     if len(parts) == 3 and parts[0] == "rides" and parts[2] == "equipment":
         return RT.equipment_view(u["id"], int(parts[1]))
     if parts == ["roads"]:
