@@ -112,6 +112,25 @@ def _validate_road_pairs(stops):
         i += 2
 
 
+def _reverse_stop_blocks(stops):
+    """For an out-and-back return leg: the same stops, visited in the opposite order, each twisty-road pair also
+    ridden in the opposite direction. A pair stays a unit (its own two entries swap places, which is what flips
+    its direction -- the routing code only ever looks at the FIRST entry of a pair to decide which end to enter
+    from); a plain waypoint just moves."""
+    blocks, i = [], 0
+    while i < len(stops):
+        if stops[i].get("road_id") is not None:
+            blocks.append([stops[i + 1], stops[i]])
+            i += 2
+        else:
+            blocks.append([stops[i]])
+            i += 1
+    out = []
+    for block in reversed(blocks):
+        out.extend(block)
+    return out
+
+
 def _hav_km(a, b):
     la1, la2 = math.radians(a[1]), math.radians(b[1]); dl = math.radians(b[0] - a[0]); dp = la2 - la1
     h = math.sin(dp / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin(dl / 2) ** 2
@@ -182,7 +201,7 @@ class Tribe:
                 PRIMARY KEY(owner, grantee, field));
             CREATE TABLE IF NOT EXISTS rt_rides(id INTEGER PRIMARY KEY AUTOINCREMENT, organizer INTEGER NOT NULL, title TEXT NOT NULL,
                 ride_type TEXT NOT NULL, ride_date TEXT NOT NULL DEFAULT '', meetup TEXT NOT NULL, stops TEXT NOT NULL DEFAULT '[]',
-                roads TEXT NOT NULL DEFAULT '[]', destination TEXT, created INTEGER NOT NULL);
+                roads TEXT NOT NULL DEFAULT '[]', destination TEXT, created INTEGER NOT NULL, out_and_back INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS rt_attendees(ride_id INTEGER NOT NULL, user_id INTEGER NOT NULL, rsvp TEXT NOT NULL, updated INTEGER NOT NULL,
                 PRIMARY KEY(ride_id, user_id));
             CREATE TABLE IF NOT EXISTS rt_ride_items(id INTEGER PRIMARY KEY AUTOINCREMENT, ride_id INTEGER NOT NULL,
@@ -225,6 +244,8 @@ class Tribe:
             store.db.execute("ALTER TABLE rt_rides ADD COLUMN max_riders INTEGER")
         if "require_approval" not in rt_rides_cols:
             store.db.execute("ALTER TABLE rt_rides ADD COLUMN require_approval INTEGER NOT NULL DEFAULT 0")
+        if "out_and_back" not in rt_rides_cols:
+            store.db.execute("ALTER TABLE rt_rides ADD COLUMN out_and_back INTEGER NOT NULL DEFAULT 0")
         rt_profiles_cols = {r["name"] for r in store.db.execute("PRAGMA table_info(rt_profiles)")}
         if "years_riding" not in rt_profiles_cols:
             store.db.execute("ALTER TABLE rt_profiles ADD COLUMN years_riding INTEGER")
@@ -541,19 +562,22 @@ class Tribe:
         if max_riders is not None and (type(max_riders) is not int or not 1 <= max_riders <= MAX_RIDE_SLOTS):
             raise ApiError(400, f"Max riders must be a whole number from 1 to {MAX_RIDE_SLOTS}.")
         require_approval = bool(get("require_approval", bool(existing["require_approval"]) if existing else False))
+        out_and_back = bool(get("out_and_back", bool(existing["out_and_back"]) if existing else False))
+        if out_and_back and roads:
+            raise ApiError(400, "Out-and-back retraces the waypoint list, not the roads checkbox list; it isn't available with chosen roads.")
         return {"title": title, "ride_type": rtype, "ride_date": ride_date, "meetup": meetup, "stops": stops,
                 "destination": dest, "roads": roads, "depart_at": depart_at, "visibility": visibility,
-                "max_riders": max_riders, "require_approval": require_approval}
+                "max_riders": max_riders, "require_approval": require_approval, "out_and_back": out_and_back}
 
     def create_ride(self, uid, req):
         f = self._validate_ride_fields(uid, req)
         with self.s.lock:
             cur = self.s.x("""INSERT INTO rt_rides(organizer, title, ride_type, ride_date, meetup, stops, roads, destination, created, depart_at,
-                              visibility, max_riders, require_approval) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                              visibility, max_riders, require_approval, out_and_back) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                            uid, f["title"], f["ride_type"], f["ride_date"], json.dumps(f["meetup"]), json.dumps(f["stops"]), json.dumps(f["roads"]),
                            json.dumps(f["destination"]) if f["destination"] else None, int(time.time()),
                            _iso(f["depart_at"]) if f["depart_at"] is not None else None,
-                           f["visibility"], f["max_riders"], int(f["require_approval"]))
+                           f["visibility"], f["max_riders"], int(f["require_approval"]), int(f["out_and_back"]))
             self.s.x("INSERT INTO rt_attendees(ride_id, user_id, rsvp, updated) VALUES(?,?,?,?)", cur.lastrowid, uid, "yes", int(time.time()))
             for g in json.loads(self._prof(uid)["ride_guidelines"]):   # seed from the organizer's own defaults; editable per ride from here on
                 self.s.x("INSERT INTO rt_ride_guidelines(ride_id, text, created) VALUES(?,?,?)", cur.lastrowid, g, int(time.time()))
@@ -616,11 +640,11 @@ class Tribe:
             r = self._organizer_ride(viewer, rid)
             f = self._validate_ride_fields(viewer, req, existing=r)
             self.s.x("""UPDATE rt_rides SET title=?, ride_type=?, ride_date=?, meetup=?, stops=?, roads=?, destination=?, depart_at=?,
-                        visibility=?, max_riders=?, require_approval=? WHERE id=?""",
+                        visibility=?, max_riders=?, require_approval=?, out_and_back=? WHERE id=?""",
                      f["title"], f["ride_type"], f["ride_date"], json.dumps(f["meetup"]), json.dumps(f["stops"]), json.dumps(f["roads"]),
                      json.dumps(f["destination"]) if f["destination"] else None,
                      _iso(f["depart_at"]) if f["depart_at"] is not None else None,
-                     f["visibility"], f["max_riders"], int(f["require_approval"]), rid)
+                     f["visibility"], f["max_riders"], int(f["require_approval"]), int(f["out_and_back"]), rid)
         return self.ride_view(viewer, rid)
 
     def delete_ride(self, viewer, rid, confirm_title=None):
@@ -777,31 +801,37 @@ class Tribe:
         else:
             by_id = {c["id"]: c for c in self.cands(user["id"])}
             pts, km, secs_total, parts = [meetup["point"]], 0.0, 0.0, []
-            targets = stops + ([dest] if dest else [])
-            i = 0
-            while i < len(targets):
-                s = targets[i]
-                c = by_id.get(s.get("road_id")) if s.get("road_id") is not None else None
-                if c:   # the entry pin of a locked twisty-road waypoint pair; targets[i+1] is its exit pin
-                    line = c["line"] if s["road_end"] == "start" else c["line"][::-1]
-                    mps = (c["metrics"].get("speed_median_mph") or 35) * 0.44704 * 0.85
+
+            def route_through(targets, leg):
+                nonlocal km, secs_total
+                i = 0
+                while i < len(targets):
+                    s = targets[i]
+                    c = by_id.get(s.get("road_id")) if s.get("road_id") is not None else None
+                    if c:   # the entry pin of a locked twisty-road waypoint pair; targets[i+1] is its exit pin
+                        line = c["line"] if s["road_end"] == "start" else c["line"][::-1]
+                        mps = (c["metrics"].get("speed_median_mph") or 35) * 0.44704 * 0.85
+                        i0 = len(pts) - 1
+                        co, d, secs = self.gh_route(pts[-1], line[0], "car")
+                        pts.extend(p[:2] for p in co[1:]); km += d / 1000; secs_total += secs
+                        parts.append({"kind": "connector", "label": s["label"], "i0": i0, "i1": len(pts) - 1, "km": round(d / 1000, 2), "secs": secs, "ext": False, "leg": leg})
+                        i0 = len(pts) - 1
+                        seg_km = sum(_hav_km(a, b) for a, b in zip(line, line[1:]))
+                        seg_secs = (seg_km * 1000) / mps if mps else 0
+                        pts.extend(p[:2] for p in line[1:]); km += seg_km; secs_total += seg_secs
+                        parts.append({"kind": "segment", "label": f"{c['name']} {c.get('ref', '')}".strip(), "i0": i0, "i1": len(pts) - 1,
+                                      "km": round(seg_km, 2), "secs": seg_secs, "ext": False, "leg": leg})
+                        i += 2
+                        continue
                     i0 = len(pts) - 1
-                    co, d, secs = self.gh_route(pts[-1], line[0], "car")
-                    pts += [p[:2] for p in co[1:]]; km += d / 1000; secs_total += secs
-                    parts.append({"kind": "connector", "label": s["label"], "i0": i0, "i1": len(pts) - 1, "km": round(d / 1000, 2), "secs": secs, "ext": False})
-                    i0 = len(pts) - 1
-                    seg_km = sum(_hav_km(a, b) for a, b in zip(line, line[1:]))
-                    seg_secs = (seg_km * 1000) / mps if mps else 0
-                    pts += [p[:2] for p in line[1:]]; km += seg_km; secs_total += seg_secs
-                    parts.append({"kind": "segment", "label": f"{c['name']} {c.get('ref', '')}".strip(), "i0": i0, "i1": len(pts) - 1,
-                                  "km": round(seg_km, 2), "secs": seg_secs, "ext": False})
-                    i += 2
-                    continue
-                i0 = len(pts) - 1
-                co, d, secs = self.gh_route(pts[-1], s["point"], "car")
-                pts += [p[:2] for p in co[1:]]; km += d / 1000; secs_total += secs
-                parts.append({"kind": "connector", "label": s["label"], "i0": i0, "i1": len(pts) - 1, "km": round(d / 1000, 2), "secs": secs, "ext": False})
-                i += 1
+                    co, d, secs = self.gh_route(pts[-1], s["point"], "car")
+                    pts.extend(p[:2] for p in co[1:]); km += d / 1000; secs_total += secs
+                    parts.append({"kind": "connector", "label": s["label"], "i0": i0, "i1": len(pts) - 1, "km": round(d / 1000, 2), "secs": secs, "ext": False, "leg": leg})
+                    i += 1
+
+            route_through(stops + ([dest] if dest else []), "out")
+            if r["out_and_back"] and (stops or dest):
+                route_through(_reverse_stop_blocks(stops) + [{"point": meetup["point"], "label": meetup["label"]}], "back")
             route = {"points": pts, "parts": parts, "km": round(km, 1), "minutes": round(secs_total / 60)}
         return route
 
@@ -845,7 +875,7 @@ class Tribe:
                "roads": roads, "road_details": road_details, "stop_roads": stop_roads, "destination": json.loads(r["destination"]) if r["destination"] else None,
                "attendees": attendees, "coverage": COVERAGE, "deferred": deferred, "guidelines": self.guidelines_view(viewer, rid),
                "visibility": r["visibility"], "require_approval": bool(r["require_approval"]), "slots": self._slots(rid, r["max_riders"]),
-               "mine": mine, "pending": pending}
+               "out_and_back": bool(r["out_and_back"]), "mine": mine, "pending": pending}
         if with_route:
             u = self.s.user(r["organizer"])
             route = self._group_route(r, u)
