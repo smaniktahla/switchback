@@ -94,7 +94,7 @@ async function profile() {
     <label>Ride styles</label><div class="chips" id="st">${chip(META.styles, ME.styles, "s")}</div>
     <div class="row"><div><label>Preferred min ${UL()}</label><input id="dmin" type="number" value="${shown(ME.dist_min_km)}"></div><div><label>max ${UL()}</label><input id="dmax" type="number" value="${shown(ME.dist_max_km)}"></div></div>
     <div class="row"><div><label>Years riding (optional)</label><input id="yrs" type="number" min="0" max="80" value="${ME.years_riding ?? ""}"></div>
-      <div><label>Gender (private unless you share it with a buddy)</label><input id="gender" value="${esc(ME.gender || "")}" placeholder="optional"></div></div>
+      <div><label>Gender (private unless you share it with a buddy)</label><select id="gender"><option value="" ${!ME.gender ? "selected" : ""}>Prefer not to answer / not set</option>${META.genders.map(g => `<option value="${esc(g)}" ${ME.gender === g ? "selected" : ""}>${esc(g)}</option>`).join("")}</select></div></div>
     <label><input type="checkbox" id="disc" style="width:auto" ${ME.discoverable ? "checked" : ""}> Discoverable by other riders (name, styles, bike categories; never locations)</label>
     <h4>Home (private unless you share it with a specific buddy)</h4>
     <div class="row place"><input id="hq" placeholder="Search address or place"><button id="hgo">Search</button><button id="hgeo">Use my location</button></div>

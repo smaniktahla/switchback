@@ -55,6 +55,12 @@ def rt():
     httpd.shutdown()
 
 
+def test_meta_exposes_gender_options(rt):
+    m, r, ids = rt
+    st, meta = r["alice"].get("/api/rt/meta")
+    assert st == 200 and meta["genders"] == ["male", "female", "non-binary", "prefer not to say"]
+
+
 def test_years_riding_validates_and_is_public_tier(rt):
     m, r, ids = rt
     a = r["alice"]
@@ -71,8 +77,8 @@ def test_years_riding_validates_and_is_public_tier(rt):
 def test_gender_is_private_unless_granted_to_a_buddy(rt):
     m, r, ids = rt
     a, b, c = r["alice"], r["bob"], r["carol"]
-    st, me = a.post("/api/rt/profile", {"gender": "woman"})
-    assert st == 200 and me["gender"] == "woman"
+    st, me = a.post("/api/rt/profile", {"gender": "female"})
+    assert st == 200 and me["gender"] == "female"
     # a stranger never sees it
     st, v = c.get(f"/api/rt/riders/{ids['alice']}")
     assert st == 200 and "gender" not in v
@@ -81,10 +87,14 @@ def test_gender_is_private_unless_granted_to_a_buddy(rt):
     assert st == 200 and "gender" not in vb
     a.post("/api/rt/grant", {"id": ids["bob"], "field": "gender", "on": True})
     st, vb2 = b.get(f"/api/rt/riders/{ids['alice']}")
-    assert st == 200 and vb2["gender"] == "woman"
-    # like display_name elsewhere, an over-length value is truncated rather than rejected
-    st, me2 = a.post("/api/rt/profile", {"gender": "x" * 40})
-    assert st == 200 and len(me2["gender"]) == 30
+    assert st == 200 and vb2["gender"] == "female"
+    # gender is a fixed enum, not free text
+    assert a.post("/api/rt/profile", {"gender": "something else"})[0] == 400
+    st, me2 = a.post("/api/rt/profile", {"gender": "non-binary"})
+    assert st == 200 and me2["gender"] == "non-binary"
+    # blank clears it back to unset
+    st, me3 = a.post("/api/rt/profile", {"gender": ""})
+    assert st == 200 and "gender" not in me3
 
 
 def test_avatar_upload_strips_gps_metadata_and_respects_visibility(rt):

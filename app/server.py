@@ -505,8 +505,8 @@ def rt_get(h, path, qs):
     if parts == ["roads"]:
         return RT.suggest_roads([qs.get("lon"), qs.get("lat")], qs.get("max_km", 60))
     if parts == ["meta"]:
-        from ridetribe import BIKE_CATEGORIES, COVERAGE, GUIDELINE_PRESETS, ITEM_KINDS, RIDE_TYPES, STYLES
-        return {"styles": STYLES, "bike_categories": BIKE_CATEGORIES, "ride_types": RIDE_TYPES,
+        from ridetribe import BIKE_CATEGORIES, COVERAGE, GENDERS, GUIDELINE_PRESETS, ITEM_KINDS, RIDE_TYPES, STYLES
+        return {"styles": STYLES, "bike_categories": BIKE_CATEGORIES, "ride_types": RIDE_TYPES, "genders": GENDERS,
                 "coverage": COVERAGE, "open_signup": OPEN_SIGNUP, "item_kinds": ITEM_KINDS, "guideline_presets": GUIDELINE_PRESETS}
     raise ApiError(404, "Not found.")
 

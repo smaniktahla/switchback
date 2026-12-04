@@ -36,7 +36,7 @@ RIDE_TYPES = {   # honest capabilities: only twisties uses Switchback's ranked r
 }
 GRANT_FIELDS = ("home", "bike_models", "gender")
 MAX_YEARS_RIDING = 80
-MAX_GENDER_LEN = 30
+GENDERS = ("male", "female", "non-binary", "prefer not to say")
 AVATAR_MAX_DECODED_BYTES = 1_000_000   # client resizes before upload; this is just a backstop, kept well under
                                         # do_POST's 2MB request-body cap once base64-encoded (~4/3 larger) plus JSON overhead
 AVATAR_DIM = 512
@@ -268,7 +268,9 @@ class Tribe:
         years_riding = req.get("years_riding", p["years_riding"])
         if years_riding is not None and (type(years_riding) is not int or not 0 <= years_riding <= MAX_YEARS_RIDING):
             raise ApiError(400, f"Years riding must be a whole number from 0 to {MAX_YEARS_RIDING}.")
-        gender = str(req.get("gender", p["gender"]) or "").strip()[:MAX_GENDER_LEN]
+        gender = str(req.get("gender", p["gender"]) or "").strip()
+        if gender and gender not in GENDERS:
+            raise ApiError(400, f"Gender must be one of {GENDERS}, or left blank.")
         home = p["home"]
         if "home" in req:
             home = None if req["home"] is None else json.dumps({"point": _pt(req["home"].get("point"), "Home"), "label": str(req["home"].get("label", "Home"))[:60]})
