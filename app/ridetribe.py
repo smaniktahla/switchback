@@ -137,6 +137,16 @@ def _hav_km(a, b):
     return 6371.0 * 2 * math.asin(math.sqrt(h))
 
 
+def _nav_instructions(co, raw):
+    """Normalize GraphHopper's own turn-by-turn maneuvers (real streets, real turns) into the shape the Ride
+    tab wants: each one carries its own short stretch of the route's coordinates, so the client never has to
+    re-derive point ranges from a separate interval index. `raw` is None when the caller didn't ask for them."""
+    if not raw:
+        return []
+    return [{"text": i["text"], "km": round(i["distance"] / 1000, 3), "sign": i["sign"],
+             "points": [c[:2] for c in co[i["interval"][0]:i["interval"][1] + 1]]} for i in raw]
+
+
 def _parse_depart_at(s):
     """ISO 8601 -> UNIX epoch seconds (UTC). Naive timestamps are treated as UTC, not local time."""
     if s is None:
@@ -781,7 +791,7 @@ class Tribe:
         targets = [meetup] + stops + ([dest] if dest else [])
         options = []
         for t in targets:
-            co, d, secs = self.gh_route(from_pt, t["point"], "car")
+            co, d, secs, _ = self.gh_route(from_pt, t["point"], "car")
             options.append({"label": t["label"], "point": t["point"], "km": round(d / 1000, 1), "minutes": round(secs / 60), "line": [c[:2] for c in co]})
         return {"options": options}
 
@@ -812,9 +822,10 @@ class Tribe:
                         line = c["line"] if s["road_end"] == "start" else c["line"][::-1]
                         mps = (c["metrics"].get("speed_median_mph") or 35) * 0.44704 * 0.85
                         i0 = len(pts) - 1
-                        co, d, secs = self.gh_route(pts[-1], line[0], "car")
+                        co, d, secs, instr = self.gh_route(pts[-1], line[0], "car", instructions=True)
                         pts.extend(p[:2] for p in co[1:]); km += d / 1000; secs_total += secs
-                        parts.append({"kind": "connector", "label": s["label"], "i0": i0, "i1": len(pts) - 1, "km": round(d / 1000, 2), "secs": secs, "ext": False, "leg": leg})
+                        parts.append({"kind": "connector", "label": s["label"], "i0": i0, "i1": len(pts) - 1, "km": round(d / 1000, 2), "secs": secs, "ext": False, "leg": leg,
+                                      "instructions": _nav_instructions(co, instr)})
                         i0 = len(pts) - 1
                         seg_km = sum(_hav_km(a, b) for a, b in zip(line, line[1:]))
                         seg_secs = (seg_km * 1000) / mps if mps else 0
@@ -824,9 +835,10 @@ class Tribe:
                         i += 2
                         continue
                     i0 = len(pts) - 1
-                    co, d, secs = self.gh_route(pts[-1], s["point"], "car")
+                    co, d, secs, instr = self.gh_route(pts[-1], s["point"], "car", instructions=True)
                     pts.extend(p[:2] for p in co[1:]); km += d / 1000; secs_total += secs
-                    parts.append({"kind": "connector", "label": s["label"], "i0": i0, "i1": len(pts) - 1, "km": round(d / 1000, 2), "secs": secs, "ext": False, "leg": leg})
+                    parts.append({"kind": "connector", "label": s["label"], "i0": i0, "i1": len(pts) - 1, "km": round(d / 1000, 2), "secs": secs, "ext": False, "leg": leg,
+                                  "instructions": _nav_instructions(co, instr)})
                     i += 1
 
             route_through(stops + ([dest] if dest else []), "out")
@@ -1012,11 +1024,15 @@ class Tribe:
         home = json.loads(p["home"])["point"]; meetup = json.loads(r["meetup"])["point"]
         is_loop = not r["destination"]
         end = (json.loads(r["destination"]) if r["destination"] else json.loads(r["meetup"]))["point"]
-        a_co, a_d, a_secs = self.gh_route(home, meetup, "car"); b_co, b_d, b_secs = self.gh_route(end, home, "car")
-        out = {"approach": {"points": [c[:2] for c in a_co], "km": round(a_d / 1000, 1), "minutes": round(a_secs / 60)},
-               "return": {"points": [c[:2] for c in b_co], "km": round(b_d / 1000, 1), "minutes": round(b_secs / 60)}}
+        a_co, a_d, a_secs, a_instr = self.gh_route(home, meetup, "car", instructions=True)
+        b_co, b_d, b_secs, b_instr = self.gh_route(end, home, "car", instructions=True)
+        out = {"approach": {"points": [c[:2] for c in a_co], "km": round(a_d / 1000, 1), "minutes": round(a_secs / 60), "instructions": _nav_instructions(a_co, a_instr)},
+               "return": {"points": [c[:2] for c in b_co], "km": round(b_d / 1000, 1), "minutes": round(b_secs / 60), "instructions": _nav_instructions(b_co, b_instr)}}
         if is_loop:
-            out["return_retrace"] = {"points": [c[:2] for c in reversed(a_co)], "km": round(a_d / 1000, 1), "minutes": round(a_secs / 60)}
+            # The exact reverse of the approach's own road, not a fresh route -- GraphHopper's turn-by-turn text for
+            # one direction doesn't reliably apply to the other (one-way streets, which side a turn is on), so this
+            # leg gets no per-turn instructions; the Ride tab falls back to its single "ride home" step for it.
+            out["return_retrace"] = {"points": [c[:2] for c in reversed(a_co)], "km": round(a_d / 1000, 1), "minutes": round(a_secs / 60), "instructions": []}
         if depart_at_epoch is not None:
             leaves_home_at = depart_at_epoch - a_secs
             out["approach"]["forecast"] = _sample_forecasts([("leaves home", home, leaves_home_at), ("arrives at meetup", meetup, depart_at_epoch)])

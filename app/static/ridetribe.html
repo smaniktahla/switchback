@@ -751,20 +751,39 @@ function nearestStep(steps, here) {
   steps.forEach((s, i) => s.points.forEach(p => { const d = haversineKm(p, here); if (d < bestKm) { bestKm = d; best = i; } }));
   return {index: best, km: bestKm};
 }
+// GraphHopper's own sign codes for a maneuver -> an arrow glyph. Unrecognized/missing codes (e.g. the coarse
+// fallback steps below, which have no sign at all) get a plain "continue" arrow rather than nothing.
+function turnIcon(sign) {
+  return {"-3": "⬅", "-2": "⬅", "-1": "↖", "0": "⬆", "1": "↗", "2": "➡", "3": "➡",
+          "6": "🔄", "7": "↗", "-7": "↖", "8": "↩", "-8": "↩", "4": "🏁", "5": "📍"}[String(sign)] || "➜";
+}
+// A leg that came with GraphHopper's own turn-by-turn (a real routed connector) expands into one step per
+// turn -- the whole point of "real" turn-by-turn, not just "ride toward X". A leg without any (a twisty road's
+// own preserved geometry, or the exact reverse of another leg, which GraphHopper never actually routed) falls
+// back to the single coarse step it always had.
+function expandLeg(leg, fallbackIcon) {
+  if (leg.instructions && leg.instructions.length) {
+    return leg.instructions.map(i => ({road: false, icon: turnIcon(i.sign), label: i.text, points: i.points, km: i.km, minutes: null}));
+  }
+  return [{road: false, icon: fallbackIcon, label: leg.label, points: leg.points, km: leg.km, minutes: leg.minutes}];
+}
 function buildNavSteps(r) {
   const steps = [];
   if (r.my_legs && r.my_legs.approach) {
-    steps.push({road: false, icon: "➜", label: `Ride to the meetup — ${r.meetup.label}`, points: r.my_legs.approach.points, km: r.my_legs.approach.km, minutes: r.my_legs.approach.minutes});
+    steps.push(...expandLeg({...r.my_legs.approach, label: `Ride to the meetup — ${r.meetup.label}`}, "➜"));
   }
   for (const p of r.group_route.parts || []) {
     const minutes = p.min != null ? p.min : Math.round((p.secs || 0) / 60);
-    const road = p.kind !== "connector";
-    steps.push({road, icon: road ? "🛣" : "➜", label: capitalize(p.label), points: r.group_route.points.slice(p.i0, p.i1 + 1), km: p.km, minutes});
+    if (p.kind !== "connector") {   // a named twisty road's own preserved geometry -- no GraphHopper instructions
+      steps.push({road: true, icon: "🛣", label: capitalize(p.label), points: r.group_route.points.slice(p.i0, p.i1 + 1), km: p.km, minutes});
+    } else {
+      steps.push(...expandLeg({...p, label: capitalize(p.label), points: r.group_route.points.slice(p.i0, p.i1 + 1), minutes}, "➜"));
+    }
   }
   if (r.my_legs && !r.my_legs.note) {
     const useRetrace = !!(retracePref[r.id] && r.my_legs.return_retrace);
     const ret = useRetrace ? r.my_legs.return_retrace : r.my_legs.return;
-    steps.push({road: false, icon: "➜", label: r.destination ? `Ride to ${r.destination.label}` : "Ride home", points: ret.points, km: ret.km, minutes: ret.minutes});
+    steps.push(...expandLeg({...ret, label: r.destination ? `Ride to ${r.destination.label}` : "Ride home"}, "➜"));
   }
   return steps;
 }

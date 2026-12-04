@@ -24,12 +24,12 @@ MEETUP = [-78.10, 38.70]
 OUT_OF_BOUNDS_STOP = [-105.36, 40.10]  # Boulder, CO: nowhere near the VA/MD/WV fixture region
 
 
-def flaky_gh(a, b, prof="car"):
+def flaky_gh(a, b, prof="car", instructions=False):
     """Mimics GraphHopper's real behavior: routes fine in-region, raises for a point outside its loaded extract."""
     if b == OUT_OF_BOUNDS_STOP or a == OUT_OF_BOUNDS_STOP:
         raise RuntimeError(f"Point 0 is out of bounds: {b[1]},{b[0]}, the bounds are: -79.3,-75.5,37.2,39.9")
     d = math.hypot(b[0] - a[0], b[1] - a[1]) * 100000
-    return [list(a), list(b)], d, d / 20
+    return [list(a), list(b)], d, d / 20, None
 
 
 @pytest.fixture(scope="module")

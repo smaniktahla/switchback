@@ -25,9 +25,9 @@ STOP = [-78.30, 38.60]
 ROAD_ID = 1  # "Mockingfern Bend" in tests/fixtures/candidates.json
 
 
-def fake_gh(a, b, prof="car"):
+def fake_gh(a, b, prof="car", instructions=False):
     d = math.hypot(b[0] - a[0], b[1] - a[1]) * 100000
-    return [list(a), list(b)], d, d / 20
+    return [list(a), list(b)], d, d / 20, None
 
 
 @pytest.fixture(scope="module")

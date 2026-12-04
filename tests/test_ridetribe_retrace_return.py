@@ -25,7 +25,7 @@ MEETUP = [-78.10, 38.70]
 DEST = [-78.40, 38.67]
 
 
-def fake_gh(a, b, prof="car"):
+def fake_gh(a, b, prof="car", instructions=False):
     """A plain straight-line stub would make A->B and B->A mirror images of each other, which can't tell
     "most direct" and "retrace the approach, reversed" apart even when they really are different routes (e.g.
     one-way streets). Bending the route a different way depending on which endpoint is HOME keeps the two
@@ -33,7 +33,7 @@ def fake_gh(a, b, prof="car"):
     d = math.hypot(b[0] - a[0], b[1] - a[1]) * 100000
     bend = 0.02 if list(a) == HOME else -0.02
     mid = [(a[0] + b[0]) / 2 + bend, (a[1] + b[1]) / 2]
-    return [list(a), mid, list(b)], d, d / 20
+    return [list(a), mid, list(b)], d, d / 20, None
 
 
 @pytest.fixture(scope="module")

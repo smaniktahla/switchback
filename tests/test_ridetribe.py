@@ -23,9 +23,9 @@ HOME_A, HOME_B, HOME_C = [-77.10, 38.90], [-77.30, 38.95], [-77.50, 39.10]     #
 MEETUP = [-78.10, 38.70]
 
 
-def fake_gh(a, b, prof="car"):
+def fake_gh(a, b, prof="car", instructions=False):
     d = math.hypot(b[0] - a[0], b[1] - a[1]) * 100000
-    return [list(a), list(b)], d, d / 20
+    return [list(a), list(b)], d, d / 20, None
 
 
 @pytest.fixture(scope="module")
