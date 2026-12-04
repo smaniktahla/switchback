@@ -41,6 +41,39 @@ let META, ME, TAB = "rides";
 let PREFS = {};
 const MI = 0.621371, miles = () => PREFS.units !== "km", UL = () => miles() ? "mi" : "km";
 const toU = km => miles() ? km * MI : +km, fromU = v => miles() ? v / MI : +v;
+// Temperature is its own account preference (Fahrenheit unless the rider picks Celsius); wind rides on the
+// same distance-units preference as everything else, since mph/km-h is really a distance-per-time choice.
+const fahrenheit = () => PREFS.temp_units !== "c", TU = () => fahrenheit() ? "°F" : "°C";
+const showTemp = c => c == null ? null : Math.round(fahrenheit() ? c * 9 / 5 + 32 : c);
+const windUnit = () => miles() ? "mph" : "km/h", showWind = kmh => kmh == null ? null : Math.round(miles() ? kmh * MI : kmh);
+// WMO weather codes (shared by Open-Meteo's hourly API) collapsed to one icon + label each, and a rough
+// "how much does this deserve attention" rank so a multi-sample summary can lead with the worst of them.
+const WEATHER_CODES = [
+  {codes: [95, 96, 99], icon: "⛈️", label: "Thunderstorms", rank: 9},
+  {codes: [71, 73, 75, 77, 85, 86], icon: "🌨️", label: "Snow", rank: 8},
+  {codes: [66, 67], icon: "🌧️", label: "Freezing rain", rank: 7},
+  {codes: [61, 63, 65, 80, 81, 82], icon: "🌧️", label: "Rain", rank: 6},
+  {codes: [51, 53, 55, 56, 57], icon: "🌦️", label: "Drizzle", rank: 5},
+  {codes: [45, 48], icon: "🌫️", label: "Fog", rank: 4},
+  {codes: [3], icon: "☁️", label: "Cloudy", rank: 3},
+  {codes: [2], icon: "⛅", label: "Partly cloudy", rank: 2},
+  {codes: [0, 1], icon: "☀️", label: "Clear", rank: 1},
+];
+const weatherIcon = code => WEATHER_CODES.find(w => w.codes.includes(code)) || {icon: "", label: "", rank: -1};
+function summarizeForecast(samples) {
+  const avail = samples.filter(s => s.available);
+  if (!avail.length) return "";
+  const worst = avail.reduce((a, b) => weatherIcon(b.weather_code).rank > weatherIcon(a.weather_code).rank ? b : a);
+  const wx = weatherIcon(worst.weather_code);
+  const temps = avail.map(s => s.temperature_c).filter(t => t != null);
+  const winds = avail.map(s => s.wind_kmh).filter(w => w != null);
+  const bits = [];
+  if (wx.icon) bits.push(`${wx.icon} ${esc(wx.label)}`);
+  if (temps.length) { const lo = showTemp(Math.min(...temps)), hi = showTemp(Math.max(...temps));
+    bits.push(lo === hi ? `${lo}${TU()}` : `${lo}–${hi}${TU()}`); }
+  if (winds.length) bits.push(`up to ${showWind(Math.max(...winds))} ${windUnit()} wind`);
+  return bits.join(" · ");
+}
 const dist = km => km == null ? "?" : `${Math.round(toU(km) * 10) / 10} ${UL()}`;
 const coverage = text => miles() ? text : String(text).replace("110 miles", "180 km");
 const flash = (el, msg, ok) => { el.innerHTML = `<p class="${ok ? "okc" : "err"}">${esc(msg)}</p>`; };
@@ -87,7 +120,9 @@ async function profile() {
   const shown = km => km == null ? "" : Math.round(toU(km));
   // an untouched field keeps its stored km, so switching units and saving never drifts the value
   const stored = (sel, km) => !$(sel).value ? null : +$(sel).value === shown(km) ? km : Math.round(fromU(+$(sel).value));
-  m.innerHTML = `<div class="card"><h3>Settings</h3><label for="units">Distance units</label><select id="units"><option value="mi" ${miles() ? "selected" : ""}>Miles</option><option value="km" ${miles() ? "" : "selected"}>Kilometers</option></select><p class="mut">Saved to your account; Switchback uses it too.</p><div id="um"></div></div>
+  m.innerHTML = `<div class="card"><h3>Settings</h3><label for="units">Distance units</label><select id="units"><option value="mi" ${miles() ? "selected" : ""}>Miles</option><option value="km" ${miles() ? "" : "selected"}>Kilometers</option></select><p class="mut">Saved to your account; Switchback uses it too. Also sets wind-speed units in ride weather forecasts.</p>
+    <label for="tempunits">Temperature units</label><select id="tempunits"><option value="f" ${fahrenheit() ? "selected" : ""}>Fahrenheit (°F)</option><option value="c" ${fahrenheit() ? "" : "selected"}>Celsius (°C)</option></select><p class="mut">Used for ride weather forecasts.</p>
+    <div id="um"></div></div>
     <div class="card"><h3>Your rider profile</h3>
     <div class="row" id="avrow"></div>
     <label>Display name</label><input id="dn" value="${esc(ME.display_name)}">
@@ -113,6 +148,9 @@ async function profile() {
     <div class="card"><button id="out">Sign out</button></div>`;
   $("#units").onchange = async () => { try {
     const st = await api("/api/state"), prefs = {...(st.user.prefs || {}), units: $("#units").value};  // keep the other saved prefs
+    await api("/api/prefs", {prefs}); PREFS = prefs; profile(); } catch (e) { flash($("#um"), e.message); } };
+  $("#tempunits").onchange = async () => { try {
+    const st = await api("/api/state"), prefs = {...(st.user.prefs || {}), temp_units: $("#tempunits").value};
     await api("/api/prefs", {prefs}); PREFS = prefs; profile(); } catch (e) { flash($("#um"), e.message); } };
   m.querySelectorAll("[data-s]").forEach(b => b.onclick = () => b.classList.toggle("on"));
 
@@ -324,11 +362,12 @@ function departFromInput(v) { return v ? new Date(v).toISOString() : null; }
 function forecastRow(s) {
   const when = new Date(s.eta).toLocaleString([], {dateStyle: "short", timeStyle: "short"});
   if (!s.available) return `<div class="row"><span>${esc(s.label)}</span><span class="mut">${when}</span><span class="mut">forecast unavailable${s.reason ? ": " + esc(s.reason) : ""}</span></div>`;
+  const wx = weatherIcon(s.weather_code);
   const bits = [];
-  if (s.temperature_c != null) bits.push(`${Math.round(s.temperature_c)}°C`);
-  if (s.precipitation_probability_pct != null) bits.push(`${s.precipitation_probability_pct}% precip`);
-  if (s.wind_kmh != null) bits.push(`${Math.round(s.wind_kmh)} km/h wind${s.gusts_kmh != null ? `, gusts ${Math.round(s.gusts_kmh)}` : ""}`);
+  if (wx.icon) bits.push(`${wx.icon} ${esc(wx.label)}`);
+  if (s.temperature_c != null) bits.push(`${showTemp(s.temperature_c)}${TU()}`);
   if (s.alerts && s.alerts.length) bits.push(`⚠️ ${s.alerts.map(esc).join(", ")}`);
+  if (s.wind_kmh != null) bits.push(`${showWind(s.wind_kmh)} ${windUnit()} wind${s.gusts_kmh != null ? `, gusts ${showWind(s.gusts_kmh)}` : ""}`);
   return `<div class="row"><span>${esc(s.label)}</span><span class="mut">${when}</span><span>${bits.join(" · ") || "—"}</span></div>`;
 }
 
@@ -676,6 +715,7 @@ async function ride(id) {
     ${r.group_route.forecast ? (forecastTooFarOut
       ? `<div class="card"><h4>Weather forecast</h4><p class="mut">Forecast unavailable — this ride is more than 16 days out. Check back closer to the date.</p></div>`
       : `<div class="card"><h4>Weather forecast</h4>
+      ${summarizeForecast(forecastSamples) ? `<p>${summarizeForecast(forecastSamples)}</p>` : ""}
       ${r.group_route.forecast.map(forecastRow).join("")}
       ${r.my_legs.approach && r.my_legs.approach.forecast ? `<p class="mut">Your approach / return</p>${r.my_legs.approach.forecast.map(forecastRow).join("")}${r.my_legs.return.forecast.map(forecastRow).join("")}` : ""}
       <p class="mut">Forecast, not a guarantee — always check conditions before you ride.</p></div>`) : ""}

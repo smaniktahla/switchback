@@ -54,7 +54,7 @@ def _fetch(lat, lon, when, timeout=10):
     url = (
         "https://api.open-meteo.com/v1/forecast"
         f"?latitude={lat:.4f}&longitude={lon:.4f}"
-        "&hourly=temperature_2m,precipitation,precipitation_probability,windspeed_10m,windgusts_10m,visibility"
+        "&hourly=temperature_2m,precipitation,precipitation_probability,windspeed_10m,windgusts_10m,visibility,weathercode"
         f"&timezone=UTC&start_date={date}&end_date={date}"
     )
     req = urllib.request.Request(url, headers={"User-Agent": "switchback-ridetribe-weather/0.1"})
@@ -86,6 +86,7 @@ def _fetch(lat, lon, when, timeout=10):
         "precipitation_mm": at("precipitation"),
         "precipitation_probability_pct": at("precipitation_probability"),
         "temperature_c": at("temperature_2m"),
+        "weather_code": at("weathercode"),   # WMO code; caller maps it to an icon/condition label
         "wind_kmh": at("windspeed_10m"),
         "gusts_kmh": at("windgusts_10m"),
         "visibility_m": at("visibility"),
