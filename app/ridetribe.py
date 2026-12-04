@@ -70,6 +70,16 @@ def _pt(v, what):
     return [round(lon, 6), round(lat, 6)]
 
 
+def _normalize_roads(raw):
+    """A chosen road is {"id", "flip"}: flip asks build() to use the road's other end as the entry point than
+    its own auto-pick (nearest end by real routing distance) would choose. Also accepts a plain list of ids --
+    both a simpler client payload and the shape every ride stored before this existed -- defaulting flip=False."""
+    out = []
+    for x in (raw or []):
+        out.append({"id": int(x["id"]), "flip": bool(x.get("flip"))} if isinstance(x, dict) else {"id": int(x), "flip": False})
+    return out[:12]
+
+
 def _validate_stop(s, what, road_ids):
     """A plain waypoint is {point, label}. A twisty road dropped in as a waypoint pair instead carries
     road_id/road_end ("start" or "end"), and its point must be that exact candidate's own stored endpoint --
@@ -517,10 +527,10 @@ class Tribe:
         if dest_in and dest_in.get("road_id") is not None:
             raise ApiError(400, "A twisty-road waypoint pair can't be the destination; finish on a plain stop instead.")
         dest = {"point": _pt(dest_in.get("point"), "Destination"), "label": str(dest_in.get("label", "Destination"))[:60]} if dest_in else None
-        roads = [int(x) for x in (get("roads", json.loads(existing["roads"]) if existing else []) or [])][:12]
+        roads = _normalize_roads(get("roads", json.loads(existing["roads"]) if existing else []))
         if roads and not RIDE_TYPES[rtype]["roads"]:
             raise ApiError(400, f"{RIDE_TYPES[rtype]['label']} rides do not use chosen roads.")
-        if any(r not in ids for r in roads):
+        if any(e["id"] not in ids for e in roads):
             raise ApiError(400, "Unknown road.")
         depart_at = _parse_depart_at(get("depart_at", existing["depart_at"] if existing else None))
         ride_date = str(get("date", existing["ride_date"] if existing else ""))[:20]
@@ -758,10 +768,11 @@ class Tribe:
 
     def _group_route(self, r, user):
         meetup = json.loads(r["meetup"]); dest = json.loads(r["destination"]) if r["destination"] else None
-        stops = json.loads(r["stops"]); roads = json.loads(r["roads"]); rt = RIDE_TYPES[r["ride_type"]]
+        stops = json.loads(r["stops"]); roads = _normalize_roads(json.loads(r["roads"])); rt = RIDE_TYPES[r["ride_type"]]
         end = (dest or meetup)["point"]
         if roads:
-            req = {"start": meetup["point"], "end": end, "loop": dest is None, "segments": [{"id": x} for x in roads], "connectors": rt["connectors"]}
+            req = {"start": meetup["point"], "end": end, "loop": dest is None,
+                   "segments": [{"id": e["id"], "flip": e["flip"]} for e in roads], "connectors": rt["connectors"]}
             route = self.build(req, user)
         else:
             by_id = {c["id"]: c for c in self.cands(user["id"])}
@@ -819,10 +830,11 @@ class Tribe:
         deferred = ["fuel stops"]
         if depart_at_epoch is None:
             deferred.append("timed-route weather (set a departure time on the ride to enable)")
-        roads = json.loads(r["roads"])
+        roads = _normalize_roads(json.loads(r["roads"]))
         stops = json.loads(r["stops"])
         by_id = {c["id"]: c for c in self.cands(r["organizer"])}   # roads were validated against the ORGANIZER's candidates at save time
-        road_details = [{"id": rid_, "name": by_id[rid_]["name"], "ref": by_id[rid_].get("ref", ""), "line": by_id[rid_]["line"]} for rid_ in roads if rid_ in by_id]
+        road_details = [{"id": e["id"], "flip": e["flip"], "name": by_id[e["id"]]["name"], "ref": by_id[e["id"]].get("ref", ""), "line": by_id[e["id"]]["line"]}
+                         for e in roads if e["id"] in by_id]
         # Geometry for any twisty-road waypoint pair in stops, so the edit form can redraw the preserved line and
         # offer "swap start/end" without a second round trip -- keyed by road_id since a stop isn't a candidate id.
         stop_road_ids = {s["road_id"] for s in stops if s.get("road_id") is not None}

@@ -346,6 +346,15 @@ async function newRide(editId) {
   let destWp = null, previewReq = 0;   // a reference into wps, not an index -- stays valid through any reordering/splicing
   const roadLineById = {};                              // id -> geometry, for drawing a checked road's actual line
   let roadLineLayer = null;
+  // By default a chosen road's entry point is whichever end is actually closer by real road distance -- flip
+  // asks the server to use the other end instead, for when the auto pick routes somewhere odd.
+  const roadFlip = {};
+  function roadRow(id, name, ref, extra, checked, supportsRoadsList) {
+    return `<div class="row" data-road="${id}" style="align-items:center">
+      <label style="flex:1">${supportsRoadsList ? `<input type="checkbox" style="width:auto" value="${id}" ${checked ? "checked" : ""}> ` : ""}${esc(name)} ${esc(ref)}${extra || ""}</label>
+      ${supportsRoadsList ? `<button type="button" data-flip="${id}" class="${roadFlip[id] ? "on" : ""}" style="flex:0 0 auto" title="Enter this road from its other end">⟲ other end</button>` : ""}
+      <button type="button" data-addwp="${id}" style="flex:0 0 auto">+ Add as waypoints</button></div>`;
+  }
   if (editing) {
     Object.assign(meetup, editing.meetup);
     wps.push(...editing.stops.map(s => s.road_id != null
@@ -374,12 +383,16 @@ async function newRide(editId) {
   const upd = () => { $("#tn").textContent = rt[$("#ty").value].note || ""; };
   $("#ty").onchange = () => { upd(); saveDraft(); }; upd();
   if (editing && editing.road_details.length) {
+    editing.road_details.forEach(rd => { roadLineById[rd.id] = rd.line; if (rd.flip) roadFlip[rd.id] = true; });
     $("#roads").innerHTML = `<p class="mut">Currently selected — shown highlighted on the map below</p>` +
-      editing.road_details.map(rd => `<label style="display:block"><input type="checkbox" style="width:auto" value="${rd.id}" checked> ${esc(rd.name)} ${esc(rd.ref)}</label>`).join("");
-    editing.road_details.forEach(rd => { roadLineById[rd.id] = rd.line; });
+      editing.road_details.map(rd => roadRow(rd.id, rd.name, rd.ref, "", true, true)).join("");
   }
   if (editing) for (const [rid, rd] of Object.entries(editing.stop_roads || {})) roadLineById[rid] = rd.line;
   $("#roads").addEventListener("change", e => { if (e.target.matches("input[type=checkbox]")) redrawRoadLines(); });
+  $("#roads").addEventListener("click", e => {
+    const btn = e.target.closest("[data-flip]"); if (!btn) return;
+    const id = +btn.dataset.flip; roadFlip[id] = !roadFlip[id]; btn.classList.toggle("on", !!roadFlip[id]);
+  });
   function redrawRoadLines() {
     if (roadLineLayer) { MAP.removeLayer(roadLineLayer); roadLineLayer = null; }
     const checked = [...$("#roads").querySelectorAll("input:checked")].map(i => +i.value)
@@ -540,14 +553,12 @@ async function newRide(editId) {
   $("#find").onclick = async () => { try { const at = places()[+$("#near").value]; if (!at) return flash($("#m"), "Set a start point first.");
     const d = await api(`/api/rt/roads?lon=${at.point[0]}&lat=${at.point[1]}&max_km=${Math.round(fromU($("#rad").value))}`);
     // keep roads already ticked, so searching near a second waypoint doesn't drop them
-    const kept = [...$("#roads").querySelectorAll("input:checked")].map(i => i.closest("div.row") || i.parentElement);
-    const ids = new Set(kept.map(l => +l.querySelector("input").value));
+    const kept = [...$("#roads").querySelectorAll("input:checked")].map(i => i.closest("[data-road]"));
+    const ids = new Set(kept.map(el => +el.dataset.road));
     d.roads.forEach(r => { roadLineById[r.id] = r.line; roadResultById[r.id] = r; });
     const supportsRoadsList = rt[$("#ty").value].roads;
-    $("#roads").innerHTML = `<p class="mut">Near ${esc(placeName(at))} — add it straight into the waypoint list${supportsRoadsList ? ", or check it to include it in the roads list below" : ""}</p>` +
-      (d.roads.length ? d.roads.filter(r => !ids.has(r.id)).map(r => `<div class="row place" style="align-items:center">
-        <label style="flex:1">${supportsRoadsList ? `<input type="checkbox" style="width:auto" value="${r.id}"> ` : ""}${esc(r.name)} ${esc(r.ref)} · score ${r.score} · ${dist(r.length_km)} · ${dist(r.km_away)} away <span class="mut">${esc(r.where)}</span></label>
-        <button type="button" data-addwp="${r.id}" style="flex:0 0 auto">+ Add as waypoints</button></div>`).join("")
+    $("#roads").innerHTML = `<p class="mut">Near ${esc(placeName(at))} — add it straight into the waypoint list${supportsRoadsList ? ", or check it to include it in the roads list below" : ""}</p>` + (d.roads.length ? d.roads.filter(r => !ids.has(r.id)).map(r =>
+      roadRow(r.id, r.name, r.ref, ` · score ${r.score} · ${dist(r.length_km)} · ${dist(r.km_away)} away <span class="mut">${esc(r.where)}</span>`, false, supportsRoadsList)).join("")
       : `<p class="mut">No ranked roads within that distance.</p>`);
     $("#roads").prepend(...kept); redrawRoadLines(); } catch (e) { flash($("#m"), e.message); } };
   $("#roads").addEventListener("click", e => {
@@ -562,7 +573,7 @@ async function newRide(editId) {
       : {label: w.label, point: w.point});
     const body = {title: $("#t").value, ride_type: $("#ty").value, date: $("#dt").value, depart_at: departFromInput($("#da").value),
                   meetup: {label: meetup.label, point: meetup.point}, stops,
-                  roads: [...$("#roads").querySelectorAll("input:checked")].map(i => +i.value),
+                  roads: [...$("#roads").querySelectorAll("input:checked")].map(i => ({id: +i.value, flip: !!roadFlip[+i.value]})),
                   destination: (destWp && destWp.point) ? {label: destWp.label || "Destination", point: destWp.point} : null};
     if (editing) { await api("/api/rt/rides/update", {ride: editId, ...body}); ride(editId); }
     else { const r = await api("/api/rt/rides", body); clearDraft(); ride(r.id); }

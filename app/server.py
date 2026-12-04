@@ -132,6 +132,22 @@ def gh_route(a, b, profile="car"):
     return p["points"]["coordinates"], p["distance"], p["time"] / 1000
 
 
+def _auto_reverse(cur, line, prof):
+    """Pick whichever end of a candidate road's own line is actually closer to `cur` by real routing distance
+    along the road network -- not straight-line distance -- so a ride enters from the near end instead of
+    GraphHopper routing the rider past the road and back to reach the stored start point. Only used when the
+    caller leaves a segment's "reverse" unset (RideTribe's road list); the main road-builder always sets it
+    explicitly and is unaffected."""
+    if hav_m(cur, line[0]) <= 30 or hav_m(cur, line[-1]) <= 30:
+        return hav_m(cur, line[-1]) < hav_m(cur, line[0])
+    try:
+        _, d_fwd, _ = gh_route(cur, line[0], prof)
+        _, d_rev, _ = gh_route(cur, line[-1], prof)
+        return d_rev < d_fwd
+    except Exception:
+        return False   # routing failed; fall back to the road's stored orientation rather than erroring the whole build
+
+
 def custom_candidate(name, line):
     """Measure a hand-drawn stretch with the same geometry code as the scan; speed/interruptions/traffic stay unknown."""
     from switchback import rank
@@ -195,7 +211,14 @@ def build(req, user):
     cur, prev_c = start, None
     for n, s in enumerate(req["segments"]):
         c = cand_for(s["id"], user)
-        line = c["line"][::-1] if s.get("reverse") else c["line"]
+        forced = s.get("reverse")
+        if forced is None:
+            reverse = _auto_reverse(cur, c["line"], prof)
+            if s.get("flip"):   # rider's override: use the other end than auto-pick would have chosen
+                reverse = not reverse
+        else:
+            reverse = bool(forced)
+        line = c["line"][::-1] if reverse else c["line"]
         mps = (c["metrics"].get("speed_median_mph") or 35) * 0.44704 * 0.85   # tagged limit (35 mph if untagged) x 0.85
         joined = None
         if prev_c and req.get("same_road", True) and prev_c.get("family") == c.get("family") and hav_m(cur, line[0]) > 30:
@@ -208,7 +231,7 @@ def build(req, user):
         d = sum(hav_m(a, b) for a, b in zip(line, line[1:]))
         add("segment", f"{c['name']} {c['ref']}".strip(), line, d, secs=d / mps, idx=n)
         cur = line[-1]
-        e = (c.get("ext_start") if s.get("reverse") else c.get("ext_end")) if s.get("ext") else None
+        e = (c.get("ext_start") if reverse else c.get("ext_end")) if s.get("ext") else None
         if e:       # continue along the same road (e.g. round the loop at the end of a dead-end road)
             xl = [cur] + e["line"]
             xd = sum(hav_m(a, b) for a, b in zip(xl, xl[1:]))
