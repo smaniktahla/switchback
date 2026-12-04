@@ -17,6 +17,7 @@ label{color:var(--mut);font-size:.85rem}.row{display:flex;gap:.5rem;align-items:
 .chips button{flex:0 0 auto;margin:.15rem;padding:.35rem .6rem;font-size:.85rem}.mut{color:var(--mut);font-size:.85rem}
 .pill{display:inline-block;background:#2a313a;border-radius:99px;padding:.1rem .5rem;margin:.1rem;font-size:.8rem}
 #equipment article{border-top:1px solid #333b45;padding:.7rem 0}
+.listrow+.listrow{border-top:1px solid #333b45;margin-top:.5rem;padding-top:.5rem}
 #equipment .gap{color:#ff9c9e}#equipment .ok,#equipment .backup{color:var(--ok)}
 #equipment input[type=checkbox]{width:auto}
 .place>input{flex:1 0 100%}
@@ -361,14 +362,14 @@ function departToInput(iso) {
 function departFromInput(v) { return v ? new Date(v).toISOString() : null; }
 function forecastRow(s) {
   const when = new Date(s.eta).toLocaleString([], {dateStyle: "short", timeStyle: "short"});
-  if (!s.available) return `<div class="row"><span>${esc(s.label)}</span><span class="mut">${when}</span><span class="mut">forecast unavailable${s.reason ? ": " + esc(s.reason) : ""}</span></div>`;
+  if (!s.available) return `<div class="row listrow"><span>${esc(s.label)}</span><span class="mut">${when}</span><span class="mut">forecast unavailable${s.reason ? ": " + esc(s.reason) : ""}</span></div>`;
   const wx = weatherIcon(s.weather_code);
   const bits = [];
   if (wx.icon) bits.push(`${wx.icon} ${esc(wx.label)}`);
   if (s.temperature_c != null) bits.push(`${showTemp(s.temperature_c)}${TU()}`);
   if (s.alerts && s.alerts.length) bits.push(`⚠️ ${s.alerts.map(esc).join(", ")}`);
   if (s.wind_kmh != null) bits.push(`${showWind(s.wind_kmh)} ${windUnit()} wind${s.gusts_kmh != null ? `, gusts ${showWind(s.gusts_kmh)}` : ""}`);
-  return `<div class="row"><span>${esc(s.label)}</span><span class="mut">${when}</span><span>${bits.join(" · ") || "—"}</span></div>`;
+  return `<div class="row listrow"><span>${esc(s.label)}</span><span class="mut">${when}</span><span>${bits.join(" · ") || "—"}</span></div>`;
 }
 
 const DRAFT_KEY = "ridetribe_draft_newride_v1";
@@ -516,7 +517,7 @@ async function newRide(editId) {
       if (pairedWith(i) === i) {
         const w2 = wps[i + 1];
         const roadName = w.label.replace(/ \((start|end)\)$/, "");
-        rows.push(`<div class="row place" data-i="${i}" data-pair style="align-items:center">
+        rows.push(`<div class="row place listrow" data-i="${i}" data-pair style="align-items:center">
           <div style="flex:1"><b>${esc(roadName)}</b><div class="mut">${esc(w.label)} → ${esc(w2.label)}</div></div>
           <button class="wup" style="flex:0 0 auto" ${i === 0 ? "disabled" : ""}>↑</button>
           <button class="wdn" style="flex:0 0 auto" ${i + 2 >= wps.length ? "disabled" : ""}>↓</button>
@@ -524,7 +525,7 @@ async function newRide(editId) {
           <button class="wrm" style="flex:0 0 auto">×</button></div>`);
         i += 2; continue;
       }
-      rows.push(`<div class="row place" data-i="${i}">
+      rows.push(`<div class="row place listrow" data-i="${i}">
         <input class="wq" placeholder="Search address or place" value="${w.label ? esc(w.label) : ""}">
         <button class="wgo" style="flex:0 0 auto">Search</button>
         <button class="wup" style="flex:0 0 auto" ${i === 0 ? "disabled" : ""}>↑</button>
