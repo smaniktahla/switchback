@@ -257,9 +257,16 @@ def gpx(route, name):
         if p["kind"] == "segment" and not p.get("ext"):
             a = pts[p["i0"]]
             o.append(f'<wpt lat="{a[1]:.6f}" lon="{a[0]:.6f}"><name>{escape(p["label"])}</name><desc>{p["km"]} km chosen road</desc></wpt>')
-    o.append(f"<trk><name>{escape(name)}</name><trkseg>")
-    o += [f'<trkpt lat="{p[1]:.6f}" lon="{p[0]:.6f}"/>' for p in pts]
-    o.append("</trkseg></trk></gpx>")
+    o.append(f"<trk><name>{escape(name)}</name>")
+    # An out-and-back ride retraces its own outbound stretch; splitting into two <trkseg>s at that boundary (instead
+    # of one continuous one) keeps the overlap visually distinguishable in GPX viewers that color segments separately.
+    back_i0 = next((p["i0"] for p in route["parts"] if p.get("leg") == "back"), None)
+    bounds = [0, back_i0, len(pts)] if back_i0 is not None else [0, len(pts)]
+    for lo, hi in zip(bounds, bounds[1:]):
+        o.append("<trkseg>")
+        o += [f'<trkpt lat="{p[1]:.6f}" lon="{p[0]:.6f}"/>' for p in pts[lo:hi]]
+        o.append("</trkseg>")
+    o.append("</trk></gpx>")
     return "\n".join(o)
 
 

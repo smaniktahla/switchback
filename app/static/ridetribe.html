@@ -417,7 +417,9 @@ async function newRide(editId) {
     <div class="row"><h4 style="flex:1">Waypoints</h4><button id="addwp" style="flex:0 0 auto">+ Add waypoint</button></div>
     <div id="wps"></div>
     <p class="mut">Click the map to drop the next waypoint, or search a row above. Drag a pin to fine-tune. Mark one waypoint "Finish here" to end there; otherwise the ride loops back to the meetup. Your progress is saved automatically as you go, even if you navigate away or reload.</p>
-    <div id="map"></div><div class="row"><p class="mut" id="routeinfo"></p><button id="lastwp" style="flex:0 0 auto">Show last waypoint</button></div>
+    <div id="map"></div><div class="row"><p class="mut" id="routeinfo"></p>
+      <label style="flex:0 0 auto"><input type="checkbox" id="outback" style="width:auto" ${(editing ? editing.out_and_back : draft && draft.outback) ? "checked" : ""}> Out-and-back (retrace the same roads home)</label>
+      <button id="lastwp" style="flex:0 0 auto">Show last waypoint</button></div>
     <div id="roadsbox"><h4>Roads</h4><label for="near">Search near</label><select id="near"></select><div class="row"><button id="find">Find twisty roads</button><input id="rad" type="number" value="${miles() ? 40 : 60}" aria-label="Search radius in ${UL()}" style="flex:0 0 5rem"><span class="mut" style="flex:0">${UL()}</span></div><div id="roads"></div><p class="mut">${esc(coverage(META.coverage))}</p></div>
     <div class="row"><button class="p" id="mk">${editing ? "Save changes" : "Create ride"}</button>${editing ? `<button id="cancel">Cancel</button>` : ""}</div><div id="m"></div></div>`;
   // Roads search stays visible for every ride type now -- a twisty road can always be added as a waypoint pair;
@@ -448,9 +450,9 @@ async function newRide(editId) {
   function saveDraft() {
     if (editing) return;
     try { localStorage.setItem(DRAFT_KEY, JSON.stringify({t: $("#t").value, ty: $("#ty").value, dt: $("#dt").value, da: $("#da").value, meetup, wps,
-      destIdx: destWp ? wps.indexOf(destWp) : null, saved: Date.now()})); } catch (e) {}
+      destIdx: destWp ? wps.indexOf(destWp) : null, outback: $("#outback").checked, saved: Date.now()})); } catch (e) {}
   }
-  $("#t").oninput = saveDraft; $("#dt").oninput = saveDraft; $("#da").oninput = saveDraft;
+  $("#t").oninput = saveDraft; $("#dt").oninput = saveDraft; $("#da").oninput = saveDraft; $("#outback").onchange = () => { saveDraft(); preview(); };
 
   if (MAP) MAP.remove(); MAP = L.map("map").setView([38.9, -77.3], 8);
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom: 18, attribution: "© OpenStreetMap contributors"}).addTo(MAP);
@@ -475,6 +477,7 @@ async function newRide(editId) {
 
   async function preview() {
     const pts = orderedPoints();
+    if ($("#outback").checked && meetup.point) pts.push(...[...wps].filter(w => w.point && w !== destWp).reverse().map(w => w.point), meetup.point);
     if (line) { MAP.removeLayer(line); line = null; }
     $("#routeinfo").textContent = "";
     if (pts.length < 2) return;
@@ -615,7 +618,8 @@ async function newRide(editId) {
     const body = {title: $("#t").value, ride_type: $("#ty").value, date: $("#dt").value, depart_at: departFromInput($("#da").value),
                   meetup: {label: meetup.label, point: meetup.point}, stops,
                   roads: [...$("#roads").querySelectorAll("input:checked")].map(i => ({id: +i.value, flip: !!roadFlip[+i.value]})),
-                  destination: (destWp && destWp.point) ? {label: destWp.label || "Destination", point: destWp.point} : null};
+                  destination: (destWp && destWp.point) ? {label: destWp.label || "Destination", point: destWp.point} : null,
+                  out_and_back: $("#outback").checked};
     if (editing) { await api("/api/rt/rides/update", {ride: editId, ...body}); ride(editId); }
     else { const r = await api("/api/rt/rides", body); clearDraft(); ride(r.id); }
   } catch (e) { flash($("#m"), e.message); } };
@@ -713,8 +717,8 @@ async function ride(id) {
     ...(r.my_legs.approach && r.my_legs.approach.forecast ? [...r.my_legs.approach.forecast, ...ret.forecast] : [])] : [];
   const forecastTooFarOut = forecastSamples.length > 0 && forecastSamples.every(s => s.reason_code === "too_far_out");
   m.innerHTML = `<div class="card"><h3>${esc(r.title)} <span class="pill">${esc(r.ride_type)}</span></h3><p class="mut">${esc(r.date)} · meet at ${esc(r.meetup.label)} · ${dist(r.group_route.km)} group route
-    ${r.destination ? " · ends at " + esc(r.destination.label) : " · loop"}${departed ? " · departs " + esc(departed) : ""}</p>${r.ride_type_note ? `<p class="mut">${esc(r.ride_type_note)}</p>` : ""}
-    <div id="map"></div><p class="mut">Orange: group route (everyone sees this). Green: your own approach and return, from your home; only you see these.</p>
+    ${r.destination ? " · ends at " + esc(r.destination.label) : " · loop"}${r.out_and_back ? " · out-and-back" : ""}${departed ? " · departs " + esc(departed) : ""}</p>${r.ride_type_note ? `<p class="mut">${esc(r.ride_type_note)}</p>` : ""}
+    <div id="map"></div><p class="mut">Orange: group route out. ${r.out_and_back ? "Gold (dashed): the same roads, retraced home. " : ""}Green: your own approach and return, from your home; only you see these.</p>
     ${r.my_legs.note ? `<p class="mut">${esc(r.my_legs.note)}</p>` : `<p class="mut">Your approach ${dist(r.my_legs.approach.km)}, return ${dist(ret.km)}.</p>`}
     ${r.my_legs.return_retrace ? `<label><input type="checkbox" id="retracechk" style="width:auto" ${useRetrace ? "checked" : ""}> Return home the way I came, instead of the most direct route</label>` : ""}
     <div class="row"><a href="/api/rt/rides/${id}/gpx" download><button>Group GPX</button></a><a href="/api/rt/rides/${id}/gpx?personal=1${useRetrace ? "&retrace=1" : ""}" download><button class="p">My GPX (with my legs)</button></a></div></div>
@@ -792,8 +796,15 @@ async function ride(id) {
   }
   if ($("#retracechk")) $("#retracechk").onchange = e => { retracePref[id] = e.target.checked; ride(id); };
   if (MAP) MAP.remove(); MAP = L.map("map"); L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom: 18, attribution: "© OpenStreetMap contributors"}).addTo(MAP);
-  const ll = pts => pts.map(p => [p[1], p[0]]); const g = L.polyline(ll(r.group_route.points), {color: "#ff8a3d", weight: 5}).addTo(MAP);
-  const b = g.getBounds();
+  const ll = pts => pts.map(p => [p[1], p[0]]);
+  const backPart = (r.group_route.parts || []).find(p => p.leg === "back");
+  const b = L.polyline(ll(r.group_route.points)).getBounds();   // not added to the map; just for fitBounds below
+  if (backPart) {
+    L.polyline(ll(r.group_route.points.slice(0, backPart.i0 + 1)), {color: "#ff8a3d", weight: 5}).addTo(MAP);
+    L.polyline(ll(r.group_route.points.slice(backPart.i0)), {color: "#ffc14d", weight: 4, dashArray: "4 10"}).addTo(MAP).bindTooltip("Return: retracing the same roads");
+  } else {
+    L.polyline(ll(r.group_route.points), {color: "#ff8a3d", weight: 5}).addTo(MAP);
+  }
   if (r.my_legs.approach) { const a1 = L.polyline(ll(r.my_legs.approach.points), {color: "#4cc38a", weight: 4, dashArray: "6 6"}).addTo(MAP);
     L.polyline(ll(ret.points), {color: "#4cc38a", weight: 3, dashArray: "2 8"}).addTo(MAP); b.extend(a1.getBounds()); }
   L.circleMarker([r.meetup.point[1], r.meetup.point[0]], {radius: 8, color: "#111", fillColor: "#ff8a3d", fillOpacity: 1, weight: 3}).addTo(MAP).bindTooltip(esc(r.meetup.label));
