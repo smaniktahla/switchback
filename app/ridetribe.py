@@ -971,35 +971,45 @@ class Tribe:
         """Approach and return legs from the VIEWER's own home only. Nobody else's home is ever read here.
         Weather samples the approach departure, meetup arrival, ride-end departure and home arrival, when the
         ride has a departure time; `group_route_secs` is the shared route's own duration, needed to know when
-        the return leg starts (it is never guessed from distance alone)."""
+        the return leg starts (it is never guessed from distance alone).
+
+        For a loop ride (no separate destination), also includes `return_retrace`: the approach leg reversed,
+        for a rider who'd rather ride home the way they came than take the most direct route back. A ride with
+        its own destination has no single obvious "way we came" from an arbitrary endpoint, so it isn't offered."""
         p = self._prof(viewer)
         if not p["home"]:
             return {"note": "Set a home in your profile to get your own approach and return legs."}
         home = json.loads(p["home"])["point"]; meetup = json.loads(r["meetup"])["point"]
+        is_loop = not r["destination"]
         end = (json.loads(r["destination"]) if r["destination"] else json.loads(r["meetup"]))["point"]
         a_co, a_d, a_secs = self.gh_route(home, meetup, "car"); b_co, b_d, b_secs = self.gh_route(end, home, "car")
         out = {"approach": {"points": [c[:2] for c in a_co], "km": round(a_d / 1000, 1), "minutes": round(a_secs / 60)},
                "return": {"points": [c[:2] for c in b_co], "km": round(b_d / 1000, 1), "minutes": round(b_secs / 60)}}
+        if is_loop:
+            out["return_retrace"] = {"points": [c[:2] for c in reversed(a_co)], "km": round(a_d / 1000, 1), "minutes": round(a_secs / 60)}
         if depart_at_epoch is not None:
             leaves_home_at = depart_at_epoch - a_secs
             out["approach"]["forecast"] = _sample_forecasts([("leaves home", home, leaves_home_at), ("arrives at meetup", meetup, depart_at_epoch)])
             if group_route_secs is not None:
                 ride_ends_at = depart_at_epoch + group_route_secs
                 out["return"]["forecast"] = _sample_forecasts([("leaves group", end, ride_ends_at), ("arrives home", home, ride_ends_at + b_secs)])
+                if is_loop:
+                    out["return_retrace"]["forecast"] = _sample_forecasts([("leaves group", end, ride_ends_at), ("arrives home", home, ride_ends_at + a_secs)])
         return out
 
-    def ride_gpx(self, viewer, rid, personal):
+    def ride_gpx(self, viewer, rid, personal, retrace=False):
         r = self._ride(viewer, rid)
         route = self._group_route(r, self.s.user(r["organizer"]))
         if personal:
             legs = self.my_legs(viewer, r)
             if "approach" in legs:
-                ap, rt = legs["approach"]["points"], legs["return"]["points"]
+                ap = legs["approach"]["points"]
+                ret = legs["return_retrace"] if retrace and "return_retrace" in legs else legs["return"]
+                rt = ret["points"]
                 n0 = len(ap)
                 pts = ap + route["points"] + rt
                 parts = [{"kind": "connector", "label": "your approach", "i0": 0, "i1": n0 - 1, "km": legs["approach"]["km"], "ext": False}]
                 parts += [dict(p, i0=p["i0"] + n0, i1=p["i1"] + n0) for p in route["parts"]]
-                parts.append({"kind": "connector", "label": "your return", "i0": len(pts) - len(rt), "i1": len(pts) - 1,
-                              "km": legs["return"]["km"], "ext": False})
+                parts.append({"kind": "connector", "label": "your return", "i0": len(pts) - len(rt), "i1": len(pts) - 1, "km": ret["km"], "ext": False})
                 route = {"points": pts, "parts": parts}
         return self.gpx(route, r["title"])
