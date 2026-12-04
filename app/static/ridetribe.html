@@ -73,7 +73,11 @@ function riderCard(v, actions = "") {
   const styles = v.styles.map(s => `<span class="pill">${esc(s)}</span>`).join("");
   const w = km => km == null ? "?" : Math.round(toU(km));
   const range = v.dist_min_km || v.dist_max_km ? `<span class="mut">${w(v.dist_min_km)}–${w(v.dist_max_km)} ${UL()}</span>` : "";
-  return `<div class="card"><b>${esc(v.display_name)}</b> <span class="mut">@${esc(v.username)}</span> ${range}<div>${styles}${bikes}</div>
+  const avatar = v.avatar_updated ? `<img src="/api/rt/riders/${v.id}/avatar?v=${v.avatar_updated}" alt="" style="width:40px;height:40px;border-radius:50%;object-fit:cover;flex:0 0 auto">` : "";
+  const years = v.years_riding != null ? `<span class="mut">${v.years_riding} yr${v.years_riding === 1 ? "" : "s"} riding</span>` : "";
+  const gender = v.gender ? `<span class="mut">${esc(v.gender)}</span>` : "";
+  return `<div class="card"><div class="row" style="align-items:center">${avatar}<div><b>${esc(v.display_name)}</b> <span class="mut">@${esc(v.username)}</span> ${range} ${years} ${gender}</div></div>
+    <div>${styles}${bikes}</div>
     ${v.home ? `<p class="mut">Shared home: ${esc(v.home.label)} (${v.home.point.join(", ")})</p>` : ""}<div class="row">${actions}</div></div>`;
 }
 
@@ -85,9 +89,12 @@ async function profile() {
   const stored = (sel, km) => !$(sel).value ? null : +$(sel).value === shown(km) ? km : Math.round(fromU(+$(sel).value));
   m.innerHTML = `<div class="card"><h3>Settings</h3><label for="units">Distance units</label><select id="units"><option value="mi" ${miles() ? "selected" : ""}>Miles</option><option value="km" ${miles() ? "" : "selected"}>Kilometers</option></select><p class="mut">Saved to your account; Switchback uses it too.</p><div id="um"></div></div>
     <div class="card"><h3>Your rider profile</h3>
+    <div class="row" id="avrow"></div>
     <label>Display name</label><input id="dn" value="${esc(ME.display_name)}">
     <label>Ride styles</label><div class="chips" id="st">${chip(META.styles, ME.styles, "s")}</div>
     <div class="row"><div><label>Preferred min ${UL()}</label><input id="dmin" type="number" value="${shown(ME.dist_min_km)}"></div><div><label>max ${UL()}</label><input id="dmax" type="number" value="${shown(ME.dist_max_km)}"></div></div>
+    <div class="row"><div><label>Years riding (optional)</label><input id="yrs" type="number" min="0" max="80" value="${ME.years_riding ?? ""}"></div>
+      <div><label>Gender (private unless you share it with a buddy)</label><select id="gender"><option value="" ${!ME.gender ? "selected" : ""}>Prefer not to answer / not set</option>${META.genders.map(g => `<option value="${esc(g)}" ${ME.gender === g ? "selected" : ""}>${esc(g)}</option>`).join("")}</select></div></div>
     <label><input type="checkbox" id="disc" style="width:auto" ${ME.discoverable ? "checked" : ""}> Discoverable by other riders (name, styles, bike categories; never locations)</label>
     <h4>Home (private unless you share it with a specific buddy)</h4>
     <div class="row place"><input id="hq" placeholder="Search address or place"><button id="hgo">Search</button><button id="hgeo">Use my location</button></div>
@@ -142,10 +149,25 @@ async function profile() {
 
   $("#save").onclick = async () => { try {
     const body = {display_name: $("#dn").value, styles: [...m.querySelectorAll("[data-s].on")].map(b => b.dataset.s), discoverable: $("#disc").checked,
-                  dist_min_km: stored("#dmin", ME.dist_min_km), dist_max_km: stored("#dmax", ME.dist_max_km), ride_guidelines: guidelines};
+                  dist_min_km: stored("#dmin", ME.dist_min_km), dist_max_km: stored("#dmax", ME.dist_max_km), ride_guidelines: guidelines,
+                  years_riding: $("#yrs").value ? +$("#yrs").value : null, gender: $("#gender").value};
     if (home.point) body.home = {point: home.point, label: home.label};
     await api("/api/rt/profile", body); flash($("#m"), "Saved", true); } catch (e) { flash($("#m"), e.message); } };
   $("#hclr").onclick = async () => { await api("/api/rt/profile", {home: null}); ME = await api("/api/rt/me"); profile(); };
+
+  // Its own small re-render, not profile()'s full rebuild: uploading a photo must never discard whatever the
+  // rider has already typed into the other fields on this same page but not saved yet.
+  function renderAvatarRow() {
+    $("#avrow").innerHTML = `${ME.avatar_updated ? `<img id="avimg" src="/api/rt/riders/${ME.id}/avatar?v=${ME.avatar_updated}" alt="" style="width:64px;height:64px;border-radius:50%;object-fit:cover;flex:0 0 auto">` : ""}
+      <div><label>Profile photo (optional)</label><input type="file" id="avfile" accept="image/*"></div>
+      ${ME.avatar_updated ? `<button id="avclr" style="flex:0 0 auto">Remove</button>` : ""}`;
+    $("#avfile").onchange = async () => {
+      const f = $("#avfile").files[0]; if (!f) return;
+      try { const dataUrl = await resizeImageToDataURL(f, 512); await api("/api/rt/avatar", {image: dataUrl}); ME = await api("/api/rt/me"); renderAvatarRow(); }
+      catch (e) { flash($("#m"), e.message || "Could not read that image."); } };
+    if ($("#avclr")) $("#avclr").onclick = async () => { await api("/api/rt/avatar/delete", {}); ME = await api("/api/rt/me"); renderAvatarRow(); };
+  }
+  renderAvatarRow();
   $("#addb").onclick = async () => { try { await api("/api/rt/bikes", {category: $("#bc").value, make_model: $("#bm").value}); profile(); } catch (e) { alert(e.message); } };
   m.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { await api("/api/rt/bikes/delete", {id: +b.dataset.del}); profile(); });
   $("#inv").onclick = async () => { const t = await api("/api/rt/invite-link", {}); const url = `${location.origin}/static/ridetribe.html?invite=${t.token}`;
@@ -171,7 +193,7 @@ async function tribe() {
   m.innerHTML = `<h3>Your tribe</h3><p class="mut">Buddies see your profile basics. Your home and bike models are shared per person, only when you switch them on.</p>` +
     (d.buddies.length ? d.buddies.map(v => riderCard(v, v.relationship === "pending" ? `<button class="p" data-acc="${v.id}">Accept</button><button data-rm="${v.id}">Decline</button>`
       : v.relationship === "requested" ? `<span class="mut">request sent</span><button data-rm="${v.id}">Cancel</button>`
-      : `<button data-g="${v.id}:home" class="${has(v.id, "home") ? "on" : ""}">Share home</button><button data-g="${v.id}:bike_models" class="${has(v.id, "bike_models") ? "on" : ""}">Share bike models</button><button data-rm="${v.id}">Remove</button><button data-bl="${v.id}">Block</button>`)).join("")
+      : `<button data-g="${v.id}:home" class="${has(v.id, "home") ? "on" : ""}">Share home</button><button data-g="${v.id}:bike_models" class="${has(v.id, "bike_models") ? "on" : ""}">Share bike models</button><button data-g="${v.id}:gender" class="${has(v.id, "gender") ? "on" : ""}">Share gender</button><button data-rm="${v.id}">Remove</button><button data-bl="${v.id}">Block</button>`)).join("")
       : `<p class="mut">No buddies yet. Use Discover, or invite a friend from your profile.</p>`);
   const act = (sel, fn) => m.querySelectorAll(sel).forEach(b => b.onclick = async () => { try { await fn(b); ME = await api("/api/rt/me"); tribe(); } catch (e) { alert(e.message); } });
   act("[data-acc]", b => api("/api/rt/buddy/accept", {id: +b.dataset.acc}));
@@ -226,6 +248,26 @@ async function geocode(q) {
   const r = await fetch("https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=us&q=" + encodeURIComponent(q));
   const j = await r.json(); if (!j.length) return null;
   return {point: [+j[0].lon, +j[0].lat], label: j[0].display_name.split(",").slice(0, 2).join(",")};
+}
+
+// Downscale and JPEG-compress in the browser before upload: keeps the request small, and (together with the
+// server re-encoding it again) means a photo's embedded metadata — e.g. a phone's GPS location tag — never
+// makes it anywhere near the server as raw bytes.
+function resizeImageToDataURL(file, maxDim) {
+  return new Promise((resolve, reject) => {
+    const img = new Image(); const url = URL.createObjectURL(file);
+    img.onload = () => {
+      let { width, height } = img;
+      if (width > height) { if (width > maxDim) { height = Math.round(height * maxDim / width); width = maxDim; } }
+      else if (height > maxDim) { width = Math.round(width * maxDim / height); height = maxDim; }
+      const c = document.createElement("canvas"); c.width = width; c.height = height;
+      c.getContext("2d").drawImage(img, 0, 0, width, height);
+      URL.revokeObjectURL(url);
+      resolve(c.toDataURL("image/jpeg", 0.85));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("Could not read that image.")); };
+    img.src = url;
+  });
 }
 
 // <input type="datetime-local"> has no timezone of its own; treat its value as the browser's local time
@@ -542,9 +584,7 @@ async function ride(id) {
       ride(id); } catch (e) { flash($("#rsm"), e.message); } };
     if ($("#reqs")) (async () => {
       const reqs = (await api(`/api/rt/rides/${id}/requests`)).requests;
-      $("#reqs").innerHTML = reqs.length ? reqs.map(v => `<div class="row"><span><b>${esc(v.display_name)}</b> <span class="mut">@${esc(v.username)}</span>
-        ${v.styles.map(s => `<span class="pill">${esc(s)}</span>`).join("")}${v.bikes.map(b => `<span class="pill">${esc(b.category)}</span>`).join("")}</span>
-        <button data-apr="${v.id}" style="flex:0 0 auto">Approve</button><button data-dcl="${v.id}" style="flex:0 0 auto">Decline</button></div>`).join("")
+      $("#reqs").innerHTML = reqs.length ? reqs.map(v => riderCard(v, `<button data-apr="${v.id}" style="flex:0 0 auto">Approve</button><button data-dcl="${v.id}" style="flex:0 0 auto">Decline</button>`)).join("")
         : `<p class="mut">No pending requests.</p>`;
       $("#reqs").querySelectorAll("[data-apr]").forEach(b => b.onclick = async () => { try { await api("/api/rt/rides/requests/approve", {ride: id, id: +b.dataset.apr}); ride(id); } catch (e) { alert(e.message); } });
       $("#reqs").querySelectorAll("[data-dcl]").forEach(b => b.onclick = async () => { await api("/api/rt/rides/requests/decline", {ride: id, id: +b.dataset.dcl}); ride(id); });
