@@ -265,10 +265,13 @@ async function subscribeToPushNotifications() {
   const sub = await reg.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(META.vapid_public_key)});
   await api("/api/rt/push/subscribe", {subscription: sub.toJSON()});
 }
-async function unsubscribeFromPushNotifications() {
-  if (!("serviceWorker" in navigator)) return;
+async function currentPushSubscription() {
+  if (!("serviceWorker" in navigator) || !("PushManager" in window)) return null;
   const reg = await navigator.serviceWorker.getRegistration("/static/sw.js");
-  const sub = reg && await reg.pushManager.getSubscription();
+  return reg ? reg.pushManager.getSubscription() : null;
+}
+async function unsubscribeFromPushNotifications() {
+  const sub = await currentPushSubscription();
   if (sub) { await api("/api/rt/push/unsubscribe", {endpoint: sub.endpoint}); await sub.unsubscribe(); }
 }
 
@@ -443,7 +446,7 @@ async function profile() {
     <label for="tempunits">Temperature units</label><select id="tempunits"><option value="f" ${fahrenheit() ? "selected" : ""}>Fahrenheit (°F)</option><option value="c" ${fahrenheit() ? "" : "selected"}>Celsius (°C)</option></select><p class="mut">Used for ride weather forecasts.</p>
     <div id="um"></div></div>
     <div class="card"><h3>Ride reminders</h3><p class="mut">A "time to go!" push notification before each ride you're confirmed ("yes") for, timed to your own travel time from home plus the buffer below. Needs a home set on your profile. On iPhone, this only works once you've added RideTribe to your Home Screen (Share → Add to Home Screen) -- a regular Safari tab can't receive it.</p>
-    <label><input type="checkbox" id="pushenabled" style="width:auto" ${ME.push_subscribed ? "checked" : ""}> Enable ride reminders on this device</label>
+    <label><input type="checkbox" id="pushenabled" style="width:auto" disabled> Enable ride reminders on this device</label>
     <label for="buffermin">Leave-by buffer (minutes before you'd arrive right on time)</label><input id="buffermin" type="number" min="0" max="180" value="${ME.departure_buffer_min}">
     <div id="pushm"></div></div>
     <div class="card"><h3>Account</h3>
@@ -493,7 +496,13 @@ async function profile() {
   $("#tempunits").onchange = async () => { try {
     const st = await api("/api/state"), prefs = {...(st.user.prefs || {}), temp_units: $("#tempunits").value};
     await api("/api/prefs", {prefs}); PREFS = prefs; profile(); } catch (e) { flash($("#um"), e.message); } };
-  $("#pushenabled").onchange = async e => { const checked = e.target.checked; e.target.disabled = true;
+  const pushEnabled = $("#pushenabled");
+  currentPushSubscription().then(sub => {
+    pushEnabled.checked = Boolean(sub);
+  }).catch(() => {
+    if (pushEnabled.isConnected) flash($("#pushm"), "Could not check ride reminders on this device.");
+  }).finally(() => { pushEnabled.disabled = false; });
+  pushEnabled.onchange = async e => { const checked = e.target.checked; e.target.disabled = true;
     try {
       if (checked) { await subscribeToPushNotifications(); flash($("#pushm"), "Ride reminders enabled on this device.", true); }
       else { await unsubscribeFromPushNotifications(); flash($("#pushm"), "Ride reminders turned off on this device."); }
