@@ -40,6 +40,7 @@ RIDE_TYPES = {   # honest capabilities: only twisties uses Switchback's ranked r
 }
 GRANT_FIELDS = ("home", "bike_models", "gender")
 MAX_YEARS_RIDING = 80
+EARLIEST_RIDING_YEAR = 1900
 GENDERS = ("male", "female", "non-binary", "prefer not to say")
 AVATAR_MAX_DECODED_BYTES = 1_000_000   # client resizes before upload; this is just a backstop, kept well under
                                         # do_POST's 2MB request-body cap once base64-encoded (~4/3 larger) plus JSON overhead
@@ -286,6 +287,11 @@ class Tribe:
         rt_profiles_cols = {r["name"] for r in store.db.execute("PRAGMA table_info(rt_profiles)")}
         if "years_riding" not in rt_profiles_cols:
             store.db.execute("ALTER TABLE rt_profiles ADD COLUMN years_riding INTEGER")
+        if "riding_start_year" not in rt_profiles_cols:
+            store.db.execute("ALTER TABLE rt_profiles ADD COLUMN riding_start_year INTEGER")
+        if "show_years_riding" not in rt_profiles_cols:
+            # NULL preserves the visibility of older profiles with an entered years-riding value.
+            store.db.execute("ALTER TABLE rt_profiles ADD COLUMN show_years_riding INTEGER")
         if "gender" not in rt_profiles_cols:
             store.db.execute("ALTER TABLE rt_profiles ADD COLUMN gender TEXT NOT NULL DEFAULT ''")
         if "avatar" not in rt_profiles_cols:
@@ -321,7 +327,8 @@ class Tribe:
         r = self.s.one("SELECT * FROM rt_profiles WHERE user_id=?", uid)
         return dict(r) if r else {"user_id": uid, "display_name": "", "discoverable": 0, "styles": "[]", "dist_min_km": None, "dist_max_km": None,
                                    "home": None, "ride_guidelines": "[]", "years_riding": None, "gender": "", "avatar": None, "avatar_updated": None,
-                                   "departure_buffer_min": DEFAULT_DEPARTURE_BUFFER_MIN, "new": True}
+                                   "departure_buffer_min": DEFAULT_DEPARTURE_BUFFER_MIN, "riding_start_year": None,
+                                   "show_years_riding": None, "new": True}
 
     def profile_view(self, viewer, uid):
         """What `viewer` may see of `uid`. The single place that decides field visibility."""
@@ -333,8 +340,14 @@ class Tribe:
         bikes = [dict(r) for r in self.s.q("SELECT id, category, make_model FROM rt_bikes WHERE user_id=? ORDER BY id", uid)]
         show_models = me or (rel == "buddy" and self.granted(uid, viewer, "bike_models"))
         out = {"id": uid, "username": u["username"], "display_name": p["display_name"] or u["username"], "styles": json.loads(p["styles"]),
-               "dist_min_km": p["dist_min_km"], "dist_max_km": p["dist_max_km"], "relationship": rel, "years_riding": p["years_riding"],
+               "dist_min_km": p["dist_min_km"], "dist_max_km": p["dist_max_km"], "relationship": rel,
                "bikes": [{"id": b["id"], "category": b["category"], **({"make_model": b["make_model"]} if show_models and b["make_model"] else {})} for b in bikes]}
+        start_year = p["riding_start_year"]
+        show_years = p["show_years_riding"]
+        if show_years is None:
+            show_years = p["years_riding"] is not None
+        if me or show_years:
+            out["years_riding"] = time.gmtime().tm_year - start_year if start_year is not None else p["years_riding"]
         if p["avatar_updated"]:
             out["avatar_updated"] = p["avatar_updated"]
         if p["home"] and (me or (rel == "buddy" and self.granted(uid, viewer, "home"))):
@@ -342,6 +355,8 @@ class Tribe:
         if p["gender"] and (me or (rel == "buddy" and self.granted(uid, viewer, "gender"))):
             out["gender"] = p["gender"]
         if me:
+            out["riding_start_year"] = start_year
+            out["show_years_riding"] = bool(show_years)
             out["onboarding_pending"] = bool(p.get("new"))
             out["discoverable"] = bool(p["discoverable"])
             out["grants_given"] = [dict(r) for r in self.s.q("SELECT grantee, field FROM rt_grants WHERE owner=? ORDER BY grantee, field", uid)]
@@ -380,6 +395,17 @@ class Tribe:
         years_riding = req.get("years_riding", p["years_riding"])
         if years_riding is not None and (type(years_riding) is not int or not 0 <= years_riding <= MAX_YEARS_RIDING):
             raise ApiError(400, f"Years riding must be a whole number from 0 to {MAX_YEARS_RIDING}.")
+        start_year = req.get("riding_start_year", p["riding_start_year"])
+        current_year = time.gmtime().tm_year
+        if start_year is not None and (type(start_year) is not int or not EARLIEST_RIDING_YEAR <= start_year <= current_year):
+            raise ApiError(400, f"Enter a start year between {EARLIEST_RIDING_YEAR} and {current_year}.")
+        show_years = req.get("show_years_riding", p["show_years_riding"])
+        if "show_years_riding" in req and type(show_years) is not bool:
+            raise ApiError(400, "Choose whether to share your years riding.")
+        if "riding_start_year" in req:
+            if show_years is None:
+                show_years = p["years_riding"] is not None
+            years_riding = None
         gender = str(req.get("gender", p["gender"]) or "").strip()
         if gender and gender not in GENDERS:
             raise ApiError(400, f"Gender must be one of {GENDERS}, or left blank.")
@@ -395,12 +421,13 @@ class Tribe:
         if type(buffer_min) is not int or not MIN_DEPARTURE_BUFFER_MIN <= buffer_min <= MAX_DEPARTURE_BUFFER_MIN:
             raise ApiError(400, f"Departure buffer must be a whole number of minutes from {MIN_DEPARTURE_BUFFER_MIN} to {MAX_DEPARTURE_BUFFER_MIN}.")
         self.s.x("""INSERT INTO rt_profiles(user_id, display_name, discoverable, styles, dist_min_km, dist_max_km, home, ride_guidelines,
-                    years_riding, gender, departure_buffer_min, updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+                    years_riding, riding_start_year, show_years_riding, gender, departure_buffer_min, updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(user_id) DO UPDATE SET display_name=excluded.display_name, discoverable=excluded.discoverable, styles=excluded.styles,
                     dist_min_km=excluded.dist_min_km, dist_max_km=excluded.dist_max_km, home=excluded.home, ride_guidelines=excluded.ride_guidelines,
-                    years_riding=excluded.years_riding, gender=excluded.gender, departure_buffer_min=excluded.departure_buffer_min, updated=excluded.updated""",
+                    years_riding=excluded.years_riding, riding_start_year=excluded.riding_start_year, show_years_riding=excluded.show_years_riding,
+                    gender=excluded.gender, departure_buffer_min=excluded.departure_buffer_min, updated=excluded.updated""",
                  uid, name, disc, json.dumps(sorted(set(styles))), dmin, dmax, home, json.dumps(guidelines),
-                 years_riding, gender, buffer_min, int(time.time()))
+                 years_riding, start_year, show_years, gender, buffer_min, int(time.time()))
         if home_changed:
             # Their travel time from home changed (or they cleared/set it); drop any not-yet-sent departure
             # reminder so it gets recomputed from the new home next time the scheduler looks. A reminder already

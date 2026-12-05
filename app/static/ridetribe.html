@@ -402,7 +402,12 @@ async function profile() {
     <label>Display name</label><input id="dn" value="${esc(ME.display_name)}">
     <label>Ride styles</label><div class="chips" id="st">${chip(META.styles, ME.styles, "s")}</div>
     <div class="row"><div><label>Preferred min ${UL()}</label><input id="dmin" type="number" value="${shown(ME.dist_min_km)}"></div><div><label>max ${UL()}</label><input id="dmax" type="number" value="${shown(ME.dist_max_km)}"></div></div>
-    <div class="row"><div><label>Years riding (optional)</label><input id="yrs" type="number" min="0" max="80" value="${ME.years_riding ?? ""}"></div>
+    <div class="row"><div><label for="riding-start-year">Year you started riding (optional)</label>
+      <input id="riding-start-year" type="number" min="1900" max="${new Date().getUTCFullYear()}" step="1"
+        placeholder="Year, e.g. 2015" value="${ME.riding_start_year ?? ""}">
+      <p class="mut" id="riding-experience">${ME.years_riding == null ? "Used to calculate your years riding." : `${ME.years_riding} ${ME.years_riding === 1 ? "year" : "years"} riding`}</p>
+      <label><input id="show-years-riding" type="checkbox" style="width:auto" ${ME.show_years_riding ? "checked" : ""}>
+        Show my years riding to riders who can see my profile</label></div>
       <div><label>Gender (private unless you share it with a buddy)</label><select id="gender"><option value="" ${!ME.gender ? "selected" : ""}>Prefer not to answer / not set</option>${META.genders.map(g => `<option value="${esc(g)}" ${ME.gender === g ? "selected" : ""}>${esc(g)}</option>`).join("")}</select></div></div>
     <label><input type="checkbox" id="disc" style="width:auto" ${ME.discoverable ? "checked" : ""}> Discoverable by other riders (name, styles, bike categories; never locations)</label>
     <h4>Home (private unless you share it with a specific buddy)</h4>
@@ -469,11 +474,17 @@ async function profile() {
   $("#gtext").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); $("#gadd").click(); } };
 
   $("#save").onclick = async () => { try {
+    const startYear = $("#riding-start-year");
+    if (!startYear.reportValidity()) return;
     const body = {display_name: $("#dn").value, styles: [...m.querySelectorAll("[data-s].on")].map(b => b.dataset.s), discoverable: $("#disc").checked,
                   dist_min_km: stored("#dmin", ME.dist_min_km), dist_max_km: stored("#dmax", ME.dist_max_km), ride_guidelines: guidelines,
-                  years_riding: $("#yrs").value ? +$("#yrs").value : null, gender: $("#gender").value};
+                  show_years_riding: $("#show-years-riding").checked, gender: $("#gender").value};
+    if (startYear.value || ME.riding_start_year != null) body.riding_start_year = startYear.value ? startYear.valueAsNumber : null;
     if (home.point) body.home = {point: home.point, label: home.label};
-    await api("/api/rt/profile", body); flash($("#m"), "Saved", true); } catch (e) { flash($("#m"), e.message); } };
+    ME = await api("/api/rt/profile", body);
+    const years = ME.years_riding;
+    $("#riding-experience").textContent = years == null ? "Used to calculate your years riding." : `${years} ${years === 1 ? "year" : "years"} riding`;
+    flash($("#m"), "Saved", true); } catch (e) { flash($("#m"), e.message); } };
   $("#hclr").onclick = async () => { await api("/api/rt/profile", {home: null}); ME = await api("/api/rt/me"); profile(); };
 
   // Its own small re-render, not profile()'s full rebuild: uploading a photo must never discard whatever the
