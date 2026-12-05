@@ -9,8 +9,8 @@ self.addEventListener("push", event => {
   event.waitUntil(
     self.registration.showNotification(data.title || "RideTribe", {
       body: data.body || "",
-      icon: "/static/icon-192.png",
-      badge: "/static/icon-192.png",
+      icon: "/static/ridetribe-icons/app-192.png",
+      badge: "/static/ridetribe-icons/notification-badge.png",
       data: {url: data.url || "/static/ridetribe.html"},
     })
   );
