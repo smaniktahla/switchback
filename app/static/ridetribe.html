@@ -2,12 +2,14 @@
 <!-- RideTribe UI. Author: Claude (Claude Code on AI2). Mobile-first; all privacy rules are enforced by the server, not here. -->
 <!-- Shared equipment checklist contributed by Codex. -->
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>RideTribe</title><link rel="icon" href="/static/favicon.ico"><link rel="stylesheet" href="/static/vendor/leaflet.css">
+<title>RideTribe</title><link rel="icon" href="/static/ridetribe-icons/favicon.ico" sizes="any">
+<link rel="icon" href="/static/ridetribe-icons/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="stylesheet" href="/static/vendor/leaflet.css">
 <!-- iOS only delivers Web Push to a site added to the home screen (not a regular Safari tab), which needs a
      manifest and these meta tags to be installable as a standalone app; the manifest also drives Android's own
      install prompt. -->
 <link rel="manifest" href="/static/manifest.json">
-<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<link rel="apple-touch-icon" href="/static/ridetribe-icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="theme-color" content="#ff8a3d">
@@ -79,7 +81,7 @@ body{padding-bottom:calc(3.75rem + env(safe-area-inset-bottom))}
 #reportform img{display:block;max-width:100%;max-height:12rem;margin:.5rem 0}
 #reportform textarea{display:block;width:100%;min-height:6rem;margin:.3rem 0 .7rem}
 </style></head><body>
-<header><b>RideTribe</b><span id="who"></span></header>
+<header><img src="/static/ridetribe-icons/favicon-32.png" alt="" width="32" height="32"><b>RideTribe</b><span id="who"></span></header>
 <nav id="tabs" aria-label="Main navigation" hidden>
   <button data-t="ridehub" class="p">Let's Ride</button><button data-t="talk" id="talktab">Talk</button>
   <button data-t="tribe">Tribe</button><button data-t="discover">Discover</button><button data-t="profile">Me</button>
@@ -352,6 +354,7 @@ function onboarding(onDone) {
   $("#ride-tabs").hidden = true;
   $("#main").innerHTML = `<form id="welcome" class="card">
     <section id="welcome-identity">
+      <img src="/static/ridetribe-icons/riders.webp" alt="" width="144" height="144">
       <h2 tabindex="-1">Welcome to RideTribe</h2>
       <label for="welcome-name">Display name or alias</label>
       <input id="welcome-name" maxlength="40" value="${esc(ME.display_name)}">
@@ -415,7 +418,9 @@ async function refreshRideTabVisibility() { $("#ridetab").hidden = (await todays
 function login(st) {
   helpTopic = "login";
   const tok = new URLSearchParams(location.search).get("invite");
-  $("#main").innerHTML = `<div class="card"><h3>${tok ? "Join your friend on RideTribe" : "Sign in"}</h3>
+  $("#main").innerHTML = `<div class="card">
+    <img src="/static/ridetribe-icons/riders.webp" alt="" width="144" height="144">
+    <h3>${tok ? "Join your friend on RideTribe" : "Sign in"}</h3>
     <label>Username</label><input id="u" autocomplete="username"><label>Password (12+ characters)</label><input id="pw" type="password" autocomplete="current-password">
     <div class="row"><button class="p" id="go">${tok ? "Create account" : "Sign in"}</button>${!tok ? `<button id="su">Create account</button>` : ""}</div><div id="m"></div>
     <p class="mut">${esc((st && st.settings && st.settings.server_name) || "")}</p></div>`;

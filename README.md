@@ -16,6 +16,12 @@ It analyzes real road geometry, sustained corner sequences, intersections, speed
 
 ---
 
+## RideTribe
+
+<img src="app/static/ridetribe-icons/riders.webp" alt="RideTribe" width="144" height="144">
+
+[RideTribe](https://ridetribe.org/) is the companion app for planning rides with friends, finding open rides, and joining ride-day group calls.
+
 ## What Switchback does
 
 ### 🏔️ Discover great riding roads
