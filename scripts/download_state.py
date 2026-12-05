@@ -87,11 +87,12 @@ def download(slug):
 
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--state", choices=STATES, help="download a specific state instead of the next nightly state")
     ap.add_argument("--pick-only", action="store_true", help="print the next slug without downloading")
     args = ap.parse_args()
 
     manifest = load_manifest()
-    slug = pick_next(manifest)
+    slug = args.state or pick_next(manifest)
     if args.pick_only:
         print(slug)
         return

@@ -95,3 +95,15 @@ serving candidates from a live spatial query instead of a JSON blob — the natu
    ingested, so a changed road re-scans within minutes instead of waiting for the next rotation.
 
 Neither is built yet — this just makes the storage shape not need to change again when they are.
+
+## Initial contiguous U.S. catalog
+
+Run `python scripts/bootstrap_contiguous.py --first colorado` in a staging checkout with
+the production `app/data/candidates.json` copied in. This scans the lower 48 states and
+DC serially, publishes a staged JSON after each successful scan, and skips completed
+states when restarted. The staged export preserves existing numeric road IDs and assigns
+new state roads stable negative IDs that do not conflict with hand-added roads.
+This bootstrap computes road geometry and ranking. Traffic enrichment can run separately.
+
+The catalog is independent of the GraphHopper routing graph. A state listed in the
+catalog does not imply that the currently deployed router can route there.

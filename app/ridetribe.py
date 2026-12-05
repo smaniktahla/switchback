@@ -215,7 +215,8 @@ class PushSubscriptionGone(Exception):
 
 
 class Tribe:
-    def __init__(self, store, build, gh_route, gpx, candidates, send_push=None):
+    def __init__(self, store, build, gh_route, gpx, candidates, send_push=None, coverage=COVERAGE):
+        self.coverage = coverage
         self.s, self.build, self.gh_route, self.gpx, self.cands, self.send_push = store, build, gh_route, gpx, candidates, send_push
         store.db.executescript("""
             CREATE TABLE IF NOT EXISTS rt_profiles(user_id INTEGER PRIMARY KEY, display_name TEXT NOT NULL DEFAULT '',
@@ -673,7 +674,7 @@ class Tribe:
                 out.append({"id": c["id"], "name": c["name"], "ref": c.get("ref", ""), "score": c.get("score"), "km_away": round(km, 1),
                             "length_km": c.get("metrics", {}).get("length_km"), "where": c.get("where", ""), "line": c["line"]})
         out.sort(key=lambda x: -(x["score"] or 0))
-        return {"roads": out[:limit], "coverage": COVERAGE}
+        return {"roads": out[:limit], "coverage": self.coverage}
 
     def _validate_ride_fields(self, uid, req, existing=None):
         """Shared by create and update. With `existing` (the current rt_rides row), a field missing from `req`
@@ -1066,7 +1067,7 @@ class Tribe:
         out = {"id": r["id"], "title": r["title"], "description": r["description"], "ride_type": r["ride_type"], "ride_type_note": RIDE_TYPES[r["ride_type"]].get("note"),
                "date": r["ride_date"], "depart_at": r["depart_at"], "organizer": r["organizer"], "meetup": meetup, "stops": stops,
                "roads": roads, "road_details": road_details, "stop_roads": stop_roads, "destination": json.loads(r["destination"]) if r["destination"] else None,
-               "attendees": attendees, "coverage": COVERAGE, "deferred": deferred, "guidelines": self.guidelines_view(viewer, rid),
+               "attendees": attendees, "coverage": self.coverage, "deferred": deferred, "guidelines": self.guidelines_view(viewer, rid),
                "visibility": r["visibility"], "require_approval": bool(r["require_approval"]), "slots": self._slots(rid, r["max_riders"]),
                "out_and_back": bool(r["out_and_back"]), "mine": mine, "pending": pending}
         if with_route:

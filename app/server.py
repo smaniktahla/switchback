@@ -558,8 +558,10 @@ if RIDETRIBE:
                 raise PushSubscriptionGone(str(e)) from e
             raise
 
+    from ridetribe import COVERAGE
+    coverage = f"Ranked roads loaded for: {DATA['coverage']}." if DATA.get("states_ingested") else COVERAGE
     RT = Tribe(STORE, lambda req, user: build(req, user), lambda a, b, prof="car", instructions=False: gh_route(a, b, prof, instructions), lambda route, name: gpx(route, name),
-               lambda uid=None: DATA["candidates"] + (STORE.roads_for(uid) if uid else []), send_push=send_push)
+               lambda uid=None: DATA["candidates"] + (STORE.roads_for(uid) if uid else []), send_push=send_push, coverage=coverage)
 
 
 # Shared equipment routes contributed by Codex.
@@ -592,9 +594,9 @@ def rt_get(h, path, qs):
     if parts == ["roads"]:
         return RT.suggest_roads([qs.get("lon"), qs.get("lat")], qs.get("max_km", 60))
     if parts == ["meta"]:
-        from ridetribe import BIKE_CATEGORIES, COVERAGE, GENDERS, GUIDELINE_PRESETS, ITEM_KINDS, RIDE_TYPES, STYLES
+        from ridetribe import BIKE_CATEGORIES, GENDERS, GUIDELINE_PRESETS, ITEM_KINDS, RIDE_TYPES, STYLES
         return {"styles": STYLES, "bike_categories": BIKE_CATEGORIES, "ride_types": RIDE_TYPES, "genders": GENDERS,
-                "coverage": COVERAGE, "open_signup": OPEN_SIGNUP, "item_kinds": ITEM_KINDS, "guideline_presets": GUIDELINE_PRESETS,
+                "coverage": RT.coverage, "open_signup": OPEN_SIGNUP, "item_kinds": ITEM_KINDS, "guideline_presets": GUIDELINE_PRESETS,
                 "vapid_public_key": VAPID_PUBLIC_KEY}
     raise ApiError(404, "Not found.")
 
