@@ -99,6 +99,7 @@ body{padding-bottom:calc(3.75rem + env(safe-area-inset-bottom))}
 const $ = s => document.querySelector(s), esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const HELP_TOPICS = {
   login: ["Sign-in and invites", "Sign in with your RideTribe username and password. If you received a buddy invite, open the invite link to create your account and connect with the inviter."],
+  onboarding: ["Getting started", "Choose a display name or alias, decide whether to appear in Discover, and pick your ride styles. Skip for now to leave setup, or open Me to restart it later."],
   profile: ["Profile and privacy", "Open Me to edit your display name, photo, ride preferences, and home. Use the discoverability setting to control whether riders can find you through Discover. Review sharing grants under Tribe before sharing private details."],
   reminders: ["Ride reminders", "In Me, set your home and enable ride reminders on this device. Allow notifications in your browser. Set a departure time for the ride and RSVP Yes to receive a reminder based on your travel time and buffer. On iPhone, add RideTribe to your Home Screen and enable reminders from there."],
   rides: ["Planned rides and RSVP", "Open a ride from Planned to see its route and RSVP. Choose Yes to confirm, Maybe if you're unsure, or No to decline. Use the group GPX for the shared route or My GPX to include your own approach and return."],
@@ -281,6 +282,7 @@ async function boot() {
   await openDestination();
 }
 function onboarding(onDone) {
+  helpTopic = "onboarding";
   $("#tabs").hidden = true;
   $("#main").innerHTML = `<form id="welcome" class="card">
     <section id="welcome-identity">
