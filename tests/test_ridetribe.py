@@ -3,6 +3,7 @@ and the privacy rules enforced server-side (direct API reads, GPX exports, revoc
 
 Author: Claude (Claude Code on AI2). GraphHopper is stubbed with straight lines so the tests need no routing server.
 """
+import http.client
 import importlib.util
 import math
 import os
@@ -44,6 +45,24 @@ def rt():
     ids = {n: c.get("/api/rt/me")[1]["id"] for n, c in riders.items()}
     yield m, riders, ids
     httpd.shutdown()
+
+
+def test_ridetribe_landing_host_preserves_invite_query(rt, monkeypatch):
+    server, riders, _ = rt
+    monkeypatch.setattr(server, "RIDETRIBE_LANDING_HOST", "ridetribe.example")
+    connection = http.client.HTTPConnection("127.0.0.1", riders["alice"].port)
+    try:
+        for host, location in (
+            ("ridetribe.example", "/static/ridetribe.html?invite=example"),
+            ("localhost", "/static/index.html"),
+        ):
+            connection.request("GET", "/?invite=example", headers={"Host": host})
+            response = connection.getresponse()
+            assert response.status == 302
+            assert response.getheader("Location") == location
+            response.read()
+    finally:
+        connection.close()
 
 
 def test_first_login_onboarding_can_be_skipped_privately(rt):
