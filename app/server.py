@@ -1,10 +1,15 @@
-"""Switchback MVP server (stdlib only): serves the map UI + candidates, and builds a ride route.
+"""Switchback MVP server: serves the map UI + candidates, and builds a ride route.
+
+Stdlib only, with one deliberate exception: `pywebpush` for RideTribe's departure-reminder push
+notifications. Web Push's payload encryption and VAPID JWT signing (RFC 8291/8292) are the kind of
+security-critical crypto worth not hand-rolling; everything else here stays dependency-free.
 
 Route = start -> [chosen segment, drawn from its own OSM geometry] -> GraphHopper connector -> next segment ... -> end.
 Only the connectors come from the routing engine, so the chosen roads' geometry is preserved exactly in the GPX.
 
   python app/server.py            # http://0.0.0.0:8940 ; GraphHopper at $SWITCHBACK_GH (default http://localhost:8989)
 """
+import base64
 import json
 import math
 import os
@@ -509,10 +514,37 @@ RIDETRIBE = os.environ.get("RIDETRIBE_ENABLED") == "1"
 OPEN_SIGNUP = RIDETRIBE and os.environ.get("RIDETRIBE_OPEN_SIGNUP") == "1"         # self-service accounts; separate opt-in
 RIDER_INVITES = RIDETRIBE and os.environ.get("RIDETRIBE_RIDER_INVITES") == "1"     # riders (not only admins) may mint invites; separate opt-in
 RT = None
+VAPID_PUBLIC_KEY = None
 if RIDETRIBE:
-    from ridetribe import Tribe  # noqa: E402
+    from ridetribe import Tribe, PushSubscriptionGone  # noqa: E402
+    from py_vapid import Vapid  # noqa: E402
+    from pywebpush import WebPushException, webpush  # noqa: E402
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat  # noqa: E402
+
+    # Auto-generated on first run, same spirit as the admin setup code: nothing to configure to get departure
+    # reminders working. The keypair only has to be consistent with itself (it signs this server's own push
+    # requests and is handed to browsers as the public half); it isn't a secret that has to match anything
+    # external, so generating one locally and never rotating it is fine.
+    VAPID_KEY_PATH = DATA_DIR / "vapid_private.pem"
+    VAPID_CONTACT = os.environ.get("SWITCHBACK_VAPID_CONTACT", "mailto:admin@switchback.invalid")
+    if not VAPID_KEY_PATH.exists():
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        _v = Vapid(); _v.generate_keys(); _v.save_key(str(VAPID_KEY_PATH))
+    _vapid = Vapid.from_file(str(VAPID_KEY_PATH))
+    VAPID_PUBLIC_KEY = base64.urlsafe_b64encode(
+        _vapid.public_key.public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)).rstrip(b"=").decode()
+
+    def send_push(subscription, payload):
+        try:
+            webpush(subscription_info=subscription, data=json.dumps(payload),
+                    vapid_private_key=str(VAPID_KEY_PATH), vapid_claims={"sub": VAPID_CONTACT})
+        except WebPushException as e:
+            if e.status_code in (404, 410):          # the push service itself confirms this subscription is dead
+                raise PushSubscriptionGone(str(e)) from e
+            raise
+
     RT = Tribe(STORE, lambda req, user: build(req, user), lambda a, b, prof="car", instructions=False: gh_route(a, b, prof, instructions), lambda route, name: gpx(route, name),
-               lambda uid=None: DATA["candidates"] + (STORE.roads_for(uid) if uid else []))
+               lambda uid=None: DATA["candidates"] + (STORE.roads_for(uid) if uid else []), send_push=send_push)
 
 
 # Shared equipment routes contributed by Codex.
@@ -547,7 +579,8 @@ def rt_get(h, path, qs):
     if parts == ["meta"]:
         from ridetribe import BIKE_CATEGORIES, COVERAGE, GENDERS, GUIDELINE_PRESETS, ITEM_KINDS, RIDE_TYPES, STYLES
         return {"styles": STYLES, "bike_categories": BIKE_CATEGORIES, "ride_types": RIDE_TYPES, "genders": GENDERS,
-                "coverage": COVERAGE, "open_signup": OPEN_SIGNUP, "item_kinds": ITEM_KINDS, "guideline_presets": GUIDELINE_PRESETS}
+                "coverage": COVERAGE, "open_signup": OPEN_SIGNUP, "item_kinds": ITEM_KINDS, "guideline_presets": GUIDELINE_PRESETS,
+                "vapid_public_key": VAPID_PUBLIC_KEY}
     raise ApiError(404, "Not found.")
 
 
@@ -555,6 +588,10 @@ def rt_post(h, p, req, u):
     me = u["id"]
     if p == "/api/rt/profile":
         return RT.set_profile(me, req)
+    if p == "/api/rt/push/subscribe":
+        return RT.push_subscribe(me, req.get("subscription"))
+    if p == "/api/rt/push/unsubscribe":
+        return RT.push_unsubscribe(me, req.get("endpoint"))
     if p == "/api/rt/avatar":
         return RT.set_avatar(me, req.get("image"))
     if p == "/api/rt/avatar/delete":
@@ -636,6 +673,19 @@ def cli():
     return False
 
 
+def _departure_notify_loop():
+    """Runs for the life of the process, in its own daemon thread. 60s is coarse enough not to hammer
+    GraphHopper (each ride+rider's travel time is computed once and cached, not on every tick -- see
+    Tribe.check_departure_notifications) and fine enough that "time to go" never arrives more than a minute late."""
+    import time as _time
+    while True:
+        _time.sleep(60)
+        try:
+            RT.check_departure_notifications()
+        except Exception as e:
+            print(f"departure-notify loop error: {e}", flush=True)
+
+
 if __name__ == "__main__":
     if cli():
         sys.exit(0)
@@ -643,6 +693,9 @@ if __name__ == "__main__":
         print(f"\n  FIRST RUN: open the app and create the admin account.\n  Setup code: {STORE.setup_code()}\n")
     elif not AUTH_ON:
         owner_user()
+    if RIDETRIBE:
+        import threading
+        threading.Thread(target=_departure_notify_loop, daemon=True).start()
     httpd = ThreadingHTTPServer(("0.0.0.0", PORT), H)
     scheme = "http"
     if TLS_CERT and TLS_KEY:

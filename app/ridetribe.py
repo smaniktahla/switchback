@@ -55,6 +55,9 @@ MAX_GUIDELINE_LEN = 140
 VISIBILITIES = ("private", "open")
 MAX_RIDE_SLOTS = 200
 MAX_STOPS = 16   # pairs take two slots each, so this is a bit higher than the old plain-waypoint cap of 10
+DEFAULT_DEPARTURE_BUFFER_MIN = 10   # "leave your own travel time, plus this much to spare" -- a rider's own default, editable
+MIN_DEPARTURE_BUFFER_MIN, MAX_DEPARTURE_BUFFER_MIN = 0, 180
+DEPARTURE_NOTIFY_LOOKAHEAD_SECS = 24 * 3600   # how far into the future the scheduler bothers looking for rides at all
 MAX_SUGGESTIONS = 20
 MAX_SUGGESTION_LABEL = 60
 
@@ -201,9 +204,14 @@ def _sample_forecasts(points):
     return out
 
 
+class PushSubscriptionGone(Exception):
+    """Raised by the injected `send_push` callable when the push service itself confirms (HTTP 404/410) that a
+    subscription is dead -- distinct from a transient failure, so the caller deletes it rather than retrying."""
+
+
 class Tribe:
-    def __init__(self, store, build, gh_route, gpx, candidates):
-        self.s, self.build, self.gh_route, self.gpx, self.cands = store, build, gh_route, gpx, candidates
+    def __init__(self, store, build, gh_route, gpx, candidates, send_push=None):
+        self.s, self.build, self.gh_route, self.gpx, self.cands, self.send_push = store, build, gh_route, gpx, candidates, send_push
         store.db.executescript("""
             CREATE TABLE IF NOT EXISTS rt_profiles(user_id INTEGER PRIMARY KEY, display_name TEXT NOT NULL DEFAULT '',
                 discoverable INTEGER NOT NULL DEFAULT 1, styles TEXT NOT NULL DEFAULT '[]', dist_min_km INTEGER, dist_max_km INTEGER,
@@ -234,6 +242,15 @@ class Tribe:
             CREATE TABLE IF NOT EXISTS rt_waypoint_suggestions(id INTEGER PRIMARY KEY AUTOINCREMENT, ride_id INTEGER NOT NULL,
                 user_id INTEGER NOT NULL, point TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS rt_waypoint_suggestions_ride ON rt_waypoint_suggestions(ride_id);
+            CREATE TABLE IF NOT EXISTS rt_push_subscriptions(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+                endpoint TEXT NOT NULL UNIQUE, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS rt_push_subscriptions_user ON rt_push_subscriptions(user_id);
+            -- One row per (ride, rider) who'll get a "time to go" push: notify_at is computed once (their own
+            -- home-to-meetup travel time plus their own buffer, back from the ride's departure time) and cached,
+            -- not recomputed every scheduler tick; sent_at stays NULL until the moment actually arrives and the
+            -- push goes out, so a rider is never notified twice for the same ride.
+            CREATE TABLE IF NOT EXISTS rt_departure_notify(ride_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+                notify_at INTEGER NOT NULL, sent_at INTEGER, PRIMARY KEY(ride_id, user_id));
 
             CREATE TRIGGER IF NOT EXISTS rt_item_removed AFTER DELETE ON rt_ride_items BEGIN
                 DELETE FROM rt_item_carriers WHERE item_id=OLD.id;
@@ -271,6 +288,8 @@ class Tribe:
             store.db.execute("ALTER TABLE rt_profiles ADD COLUMN avatar BLOB")
         if "avatar_updated" not in rt_profiles_cols:
             store.db.execute("ALTER TABLE rt_profiles ADD COLUMN avatar_updated INTEGER")
+        if "departure_buffer_min" not in rt_profiles_cols:
+            store.db.execute(f"ALTER TABLE rt_profiles ADD COLUMN departure_buffer_min INTEGER NOT NULL DEFAULT {DEFAULT_DEPARTURE_BUFFER_MIN}")
 
     # ---------------------------------------------------------------- relationships
     def blocked(self, a, b):
@@ -297,7 +316,8 @@ class Tribe:
     def _prof(self, uid):
         r = self.s.one("SELECT * FROM rt_profiles WHERE user_id=?", uid)
         return dict(r) if r else {"user_id": uid, "display_name": "", "discoverable": 0, "styles": "[]", "dist_min_km": None, "dist_max_km": None,
-                                   "home": None, "ride_guidelines": "[]", "years_riding": None, "gender": "", "avatar": None, "avatar_updated": None, "new": True}
+                                   "home": None, "ride_guidelines": "[]", "years_riding": None, "gender": "", "avatar": None, "avatar_updated": None,
+                                   "departure_buffer_min": DEFAULT_DEPARTURE_BUFFER_MIN, "new": True}
 
     def profile_view(self, viewer, uid):
         """What `viewer` may see of `uid`. The single place that decides field visibility."""
@@ -321,6 +341,8 @@ class Tribe:
             out["discoverable"] = bool(p["discoverable"])
             out["grants_given"] = [dict(r) for r in self.s.q("SELECT grantee, field FROM rt_grants WHERE owner=? ORDER BY grantee, field", uid)]
             out["ride_guidelines"] = json.loads(p["ride_guidelines"])
+            out["departure_buffer_min"] = p["departure_buffer_min"]
+            out["push_subscribed"] = bool(self.s.one("SELECT 1 FROM rt_push_subscriptions WHERE user_id=?", uid))
         return out
 
     def _validate_guidelines(self, lst):
@@ -357,18 +379,94 @@ class Tribe:
         if gender and gender not in GENDERS:
             raise ApiError(400, f"Gender must be one of {GENDERS}, or left blank.")
         home = p["home"]
+        home_changed = False
         if "home" in req:
-            home = None if req["home"] is None else json.dumps({"point": _pt(req["home"].get("point"), "Home"), "label": str(req["home"].get("label", "Home"))[:60]})
+            new_home = None if req["home"] is None else json.dumps({"point": _pt(req["home"].get("point"), "Home"), "label": str(req["home"].get("label", "Home"))[:60]})
+            home_changed = new_home != home
+            home = new_home
         disc = int(bool(req.get("discoverable", 1 if p.get("new") else p["discoverable"])))   # opt-in: saving a RideTribe profile makes you discoverable unless you say no
         guidelines = self._validate_guidelines(req.get("ride_guidelines", json.loads(p["ride_guidelines"])))
+        buffer_min = req.get("departure_buffer_min", p["departure_buffer_min"])
+        if type(buffer_min) is not int or not MIN_DEPARTURE_BUFFER_MIN <= buffer_min <= MAX_DEPARTURE_BUFFER_MIN:
+            raise ApiError(400, f"Departure buffer must be a whole number of minutes from {MIN_DEPARTURE_BUFFER_MIN} to {MAX_DEPARTURE_BUFFER_MIN}.")
         self.s.x("""INSERT INTO rt_profiles(user_id, display_name, discoverable, styles, dist_min_km, dist_max_km, home, ride_guidelines,
-                    years_riding, gender, updated) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                    years_riding, gender, departure_buffer_min, updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(user_id) DO UPDATE SET display_name=excluded.display_name, discoverable=excluded.discoverable, styles=excluded.styles,
                     dist_min_km=excluded.dist_min_km, dist_max_km=excluded.dist_max_km, home=excluded.home, ride_guidelines=excluded.ride_guidelines,
-                    years_riding=excluded.years_riding, gender=excluded.gender, updated=excluded.updated""",
+                    years_riding=excluded.years_riding, gender=excluded.gender, departure_buffer_min=excluded.departure_buffer_min, updated=excluded.updated""",
                  uid, name, disc, json.dumps(sorted(set(styles))), dmin, dmax, home, json.dumps(guidelines),
-                 years_riding, gender, int(time.time()))
+                 years_riding, gender, buffer_min, int(time.time()))
+        if home_changed:
+            # Their travel time from home changed (or they cleared/set it); drop any not-yet-sent departure
+            # reminder so it gets recomputed from the new home next time the scheduler looks. A reminder already
+            # sent stays sent -- nothing to undo there.
+            self.s.x("DELETE FROM rt_departure_notify WHERE user_id=? AND sent_at IS NULL", uid)
         return self.profile_view(uid, uid)
+
+    # ---------------------------------------------------------------- push notifications ("time to go!")
+    def push_subscribe(self, uid, sub):
+        endpoint = str((sub or {}).get("endpoint") or "")
+        keys = (sub or {}).get("keys") or {}
+        p256dh, auth = str(keys.get("p256dh") or ""), str(keys.get("auth") or "")
+        if not endpoint or not p256dh or not auth:
+            raise ApiError(400, "Invalid push subscription.")
+        self.s.x("""INSERT INTO rt_push_subscriptions(user_id, endpoint, p256dh, auth, created) VALUES(?,?,?,?,?)
+                    ON CONFLICT(endpoint) DO UPDATE SET user_id=excluded.user_id, p256dh=excluded.p256dh, auth=excluded.auth""",
+                 uid, endpoint, p256dh, auth, int(time.time()))
+        return {"ok": True}
+
+    def push_unsubscribe(self, uid, endpoint):
+        self.s.x("DELETE FROM rt_push_subscriptions WHERE user_id=? AND endpoint=?", uid, str(endpoint or ""))
+        return {"ok": True}
+
+    def check_departure_notifications(self, now_epoch=None):
+        """Called periodically (every ~60s) by a background thread in server.py, never anything else. For each
+        rider who's RSVP'd yes to a ride with a departure time, computes once -- and caches, rather than
+        recomputing every tick -- the moment they need to leave home: their own travel time back from the
+        ride's depart_at, minus their own buffer. Sends a push the first time that moment arrives; never twice
+        for the same ride+rider. A ride or profile change that could affect the computed moment (depart_at,
+        meetup, home) invalidates the cached row elsewhere (update_ride, set_profile), so this never has to
+        guess whether a cached notify_at is still accurate -- an invalidated row is simply absent and gets
+        recomputed in-place here."""
+        if not self.send_push:
+            return
+        now = now_epoch if now_epoch is not None else int(time.time())
+        rides = self.s.q("SELECT * FROM rt_rides WHERE depart_at IS NOT NULL")
+        for r in rides:
+            depart_epoch = _parse_depart_at(r["depart_at"])
+            if depart_epoch is None or depart_epoch <= now or depart_epoch > now + DEPARTURE_NOTIFY_LOOKAHEAD_SECS:
+                continue
+            meetup = json.loads(r["meetup"])["point"]
+            for a in self.s.q("SELECT user_id FROM rt_attendees WHERE ride_id=? AND rsvp='yes'", r["id"]):
+                uid = a["user_id"]
+                row = self.s.one("SELECT * FROM rt_departure_notify WHERE ride_id=? AND user_id=?", r["id"], uid)
+                if row and row["sent_at"] is not None:
+                    continue
+                if not row:
+                    p = self._prof(uid)
+                    if not p["home"]:
+                        continue
+                    home = json.loads(p["home"])["point"]
+                    _, _, secs, _ = self.gh_route(home, meetup, "car")
+                    notify_at = depart_epoch - secs - p["departure_buffer_min"] * 60
+                    self.s.x("INSERT OR REPLACE INTO rt_departure_notify(ride_id, user_id, notify_at, sent_at) VALUES(?,?,?,NULL)", r["id"], uid, notify_at)
+                    row = {"notify_at": notify_at}
+                if now >= row["notify_at"]:
+                    self._send_departure_push(uid, r)
+                    self.s.x("UPDATE rt_departure_notify SET sent_at=? WHERE ride_id=? AND user_id=?", now, r["id"], uid)
+
+    def _send_departure_push(self, uid, ride_row):
+        subs = self.s.q("SELECT * FROM rt_push_subscriptions WHERE user_id=?", uid)
+        if not subs:
+            return
+        payload = {"title": "Time to go!", "body": f"Leave now for “{ride_row['title']}” to arrive on time.", "url": "/static/ridetribe.html"}
+        for sub in subs:
+            try:
+                self.send_push({"endpoint": sub["endpoint"], "keys": {"p256dh": sub["p256dh"], "auth": sub["auth"]}}, payload)
+            except PushSubscriptionGone:
+                self.s.x("DELETE FROM rt_push_subscriptions WHERE id=?", sub["id"])
+            except Exception as e:
+                print(f"departure push failed for user {uid}: {e}", flush=True)
 
     def set_avatar(self, uid, image):
         if not isinstance(image, str) or not image:
@@ -655,12 +753,17 @@ class Tribe:
         with self.s.lock:
             r = self._organizer_ride(viewer, rid)
             f = self._validate_ride_fields(viewer, req, existing=r)
+            depart_at = _iso(f["depart_at"]) if f["depart_at"] is not None else None
+            timing_changed = depart_at != r["depart_at"] or json.dumps(f["meetup"]) != r["meetup"]
             self.s.x("""UPDATE rt_rides SET title=?, ride_type=?, ride_date=?, meetup=?, stops=?, roads=?, destination=?, depart_at=?,
                         visibility=?, max_riders=?, require_approval=?, out_and_back=? WHERE id=?""",
                      f["title"], f["ride_type"], f["ride_date"], json.dumps(f["meetup"]), json.dumps(f["stops"]), json.dumps(f["roads"]),
-                     json.dumps(f["destination"]) if f["destination"] else None,
-                     _iso(f["depart_at"]) if f["depart_at"] is not None else None,
+                     json.dumps(f["destination"]) if f["destination"] else None, depart_at,
                      f["visibility"], f["max_riders"], int(f["require_approval"]), int(f["out_and_back"]), rid)
+            if timing_changed:
+                # Whatever "time to go" moment was cached no longer reflects this ride; drop it all (sent or not)
+                # so a pushed-back departure doesn't leave someone falsely marked as already notified.
+                self.s.x("DELETE FROM rt_departure_notify WHERE ride_id=?", rid)
         return self.ride_view(viewer, rid)
 
     def delete_ride(self, viewer, rid, confirm_title=None):
@@ -676,6 +779,7 @@ class Tribe:
             self.s.x("DELETE FROM rt_ride_guidelines WHERE ride_id=?", rid)
             self.s.x("DELETE FROM rt_ride_requests WHERE ride_id=?", rid)
             self.s.x("DELETE FROM rt_waypoint_suggestions WHERE ride_id=?", rid)
+            self.s.x("DELETE FROM rt_departure_notify WHERE ride_id=?", rid)
             self.s.x("DELETE FROM rt_attendees WHERE ride_id=?", rid)
             self.s.x("DELETE FROM rt_rides WHERE id=?", rid)
         return {"ok": True}
@@ -721,6 +825,10 @@ class Tribe:
         if answer not in ("yes", "maybe", "no"):
             raise ApiError(400, "RSVP is yes, maybe or no.")
         self.s.x("UPDATE rt_attendees SET rsvp=?, updated=? WHERE ride_id=? AND user_id=?", answer, int(time.time()), rid, uid)
+        if answer != "yes":
+            # No longer a confirmed rider -- no "time to go" reminder is owed for this ride anymore. If they
+            # RSVP yes again later, the scheduler just recomputes it fresh next tick.
+            self.s.x("DELETE FROM rt_departure_notify WHERE ride_id=? AND user_id=?", rid, uid)
         return {"ok": True}
 
     # ---------------------------------------------------------------- open rides: discovery, join, approval

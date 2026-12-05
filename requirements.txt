@@ -26,3 +26,4 @@ scipy==1.18.1
 shapely==2.2.0
 six==1.17.0
 urllib3==2.8.0
+pywebpush==2.5.0

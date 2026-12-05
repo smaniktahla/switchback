@@ -1,0 +1,12 @@
+{
+  "name": "RideTribe",
+  "short_name": "RideTribe",
+  "start_url": "/static/ridetribe.html",
+  "display": "standalone",
+  "background_color": "#111418",
+  "theme_color": "#ff8a3d",
+  "icons": [
+    {"src": "/static/icon-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png"}
+  ]
+}
