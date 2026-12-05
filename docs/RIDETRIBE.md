@@ -32,15 +32,15 @@ Discovery is opt-in: only riders who have saved a RideTribe profile, and have no
 - **Invites and RSVP:** only buddies can be invited, only by the organizer. Riders answer yes, maybe or no.
 - **What each rider sees:** the same group itinerary, plus their **own** approach and return legs computed from their own home. Nobody else's home is ever read for this.
 - **GPX:** a group file, and a personal file that adds only the viewer's own legs.
-- **Ride tab (on-ride nav):** on the day of a ride a rider is organizing or has RSVP'd yes/maybe to, a "Ride" tab appears with a mobile-friendly map and a glance-friendly turn-by-turn step list (approach leg, each named road/connector from the group route, return leg), built entirely from data the API already computes — no new backend routes. Shows live GPS position and highlights the nearest step; works without location too (static map + steps). Big, high-contrast controls (Recenter / Steps↔Map) for use on the move; no voice, no live sharing with other riders yet.
+- **Ride tab (on-ride nav):** on the day of a ride a rider is organizing or has RSVP'd yes/maybe to, a "Ride" tab appears with a mobile-friendly map and a glance-friendly step list. Point-to-point legs (approach, connectors, return) expand into real GraphHopper turn-by-turn maneuvers (turn arrow, street name, distance); a chosen twisty road's own preserved geometry, and an out-and-back's exact-reverse return, stay a single coarse step since GraphHopper never routed them. Shows live GPS position and highlights the nearest step; works without location too (static map + steps). Big, high-contrast controls (Recenter / Steps↔Map) for use on the move; no voice, no live sharing with other riders yet.
 - **Enforcement:** every rule is enforced server-side in `app/ridetribe.py` and covered by `tests/test_ridetribe.py` (direct API reads, GPX exports, revocation, blocking, unauthenticated access, CSRF header).
 
 ## Not yet
 - Fuel stops and timed-route weather.
 - Public hosting with a dedicated FQDN and HTTPS. The owner has to decide on exposure, a domain, and any paid services.
 - Social login, PWA, persistent groups ("Tribes").
-- Real GraphHopper turn-by-turn (street-level "turn right onto X") — the current Ride tab's steps are the ride's own named legs/roads, not per-turn instructions.
 - Live location sharing between riders, group regrouping/amendments (design-specs E08 live-ride-coordination), cross-brand group VoIP (E05 ridetribe-voice) and the Nina/Needle voice assistant (E07 ridetribe-sidecar) — all proposed feasibility designs, not started; see smaniktahla/design-specs `specs/motorcycle-navigation/`.
+- Native Android/iOS apps and app-store distribution (design-specs E09 native-mobile-apps) — the first epic after v1.0, Capacitor-based, deliberately deferred until then; see "Pre-v1.0 architectural requirements" in that spec for the guardrails (API-first, no browser-session dependencies, OIDC+PKCE auth) worth keeping in mind in the meantime.
 
 ## Coverage
 Twisty-road discovery covers selected VA/MD/WV roads within about 110 miles of Washington, DC. Not nationwide.
