@@ -12,6 +12,10 @@ Privacy model (enforced here, on every read and export, never only in the UI):
   * A ride is visible to its organizer and invited riders only. Every viewer gets the same group itinerary
     (meetup, stops, chosen roads, destination). Personal approach/return legs are computed for the viewer only, from the
     viewer's own home, and never include anyone else's home. GPX export follows the same rule.
+  * Deliberate, narrow exception: every attendee who has RSVP'd "yes" and has a home set shows a `travel_minutes`
+    figure (their own home-to-meetup travel time) to every OTHER rider on the ride -- requested by the organizer
+    specifically so a group can see who has a long commute. Only the derived minutes leave the server; the home
+    location itself is never included for anyone but the viewer, same as everywhere else in this file.
   * Blocking hides each user from the other everywhere (404, not 403, so existence is not confirmed).
 """
 import base64
@@ -864,6 +868,7 @@ class Tribe:
 
     def ride_view(self, viewer, rid, with_route=True):
         r = self._ride(viewer, rid)
+        meetup = json.loads(r["meetup"])
         attendees = []
         for a in self._visible_attendees(viewer, rid):
             try:
@@ -871,7 +876,16 @@ class Tribe:
             except ApiError:                                   # prospective (not-yet-joined) viewer of an open ride; skip rather than 404 the whole page
                 continue
             v.pop("home", None)      # a ride never exposes anyone's home
-            attendees.append({**{k: v[k] for k in ("id", "username", "display_name", "bikes")}, "rsvp": a["rsvp"]})
+            entry = {**{k: v[k] for k in ("id", "username", "display_name", "bikes")}, "rsvp": a["rsvp"]}
+            if a["rsvp"] == "yes":
+                # Everyone on the ride sees how long each confirmed rider's own commute is -- never their home,
+                # only the derived minutes -- so the group can see who's cutting it close. Requested by Salil
+                # specifically for this: "that visibility pressure might help some of my chronically tardy friends."
+                home_json = self._prof(a["user_id"])["home"]
+                if home_json:
+                    _, _, secs, _ = self.gh_route(json.loads(home_json)["point"], meetup["point"], "car")
+                    entry["travel_minutes"] = round(secs / 60)
+            attendees.append(entry)
         mine = bool(self.s.one("SELECT 1 FROM rt_attendees WHERE ride_id=? AND user_id=?", rid, viewer))
         pending = bool(self.s.one("SELECT 1 FROM rt_ride_requests WHERE ride_id=? AND user_id=?", rid, viewer))
         depart_at_epoch = _parse_depart_at(r["depart_at"]) if r["depart_at"] else None
@@ -889,7 +903,7 @@ class Tribe:
         stop_roads = {str(rid_): {"name": by_id[rid_]["name"], "ref": by_id[rid_].get("ref", ""), "line": by_id[rid_]["line"]}
                       for rid_ in stop_road_ids if rid_ in by_id}
         out = {"id": r["id"], "title": r["title"], "ride_type": r["ride_type"], "ride_type_note": RIDE_TYPES[r["ride_type"]].get("note"),
-               "date": r["ride_date"], "depart_at": r["depart_at"], "organizer": r["organizer"], "meetup": json.loads(r["meetup"]), "stops": stops,
+               "date": r["ride_date"], "depart_at": r["depart_at"], "organizer": r["organizer"], "meetup": meetup, "stops": stops,
                "roads": roads, "road_details": road_details, "stop_roads": stop_roads, "destination": json.loads(r["destination"]) if r["destination"] else None,
                "attendees": attendees, "coverage": COVERAGE, "deferred": deferred, "guidelines": self.guidelines_view(viewer, rid),
                "visibility": r["visibility"], "require_approval": bool(r["require_approval"]), "slots": self._slots(rid, r["max_riders"]),

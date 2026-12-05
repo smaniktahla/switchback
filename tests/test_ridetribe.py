@@ -127,6 +127,11 @@ def test_ride_flow_each_rider_sees_only_permitted_information(rt, monkeypatch):
         for h in (HOME_A, HOME_B, HOME_C):
             assert str(h[0]) not in blob, f"home {h} leaked into group data"
         assert all("home" not in x for x in view["attendees"])
+    # Deliberate, narrow exception: every "yes" attendee's own travel time is visible to everyone on the ride
+    # (never their home) -- alice (organizer, auto-yes) and bob (yes) show it, carol (maybe) does not
+    by_name = {x["username"]: x for x in vb["attendees"]}
+    assert isinstance(by_name["alice"].get("travel_minutes"), int) and isinstance(by_name["bob"].get("travel_minutes"), int)
+    assert "travel_minutes" not in by_name["carol"]
     # Bob sees Alice's bike model (granted), Carol does not
     alice_b = [x for x in vb["attendees"] if x["username"] == "alice"][0]; alice_c = [x for x in vc["attendees"] if x["username"] == "alice"][0]
     assert alice_b["bikes"][0].get("make_model") == "Yamaha Tracer 9 GT" and "make_model" not in alice_c["bikes"][0]
