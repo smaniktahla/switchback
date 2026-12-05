@@ -48,6 +48,9 @@ label{color:var(--mut);font-size:.85rem}.row{display:flex;gap:.5rem;align-items:
 .navstep .ic{font-size:1.3rem;flex:0 0 1.6rem;text-align:center}
 .navstep .lbl{flex:1}
 .navstep .km{color:var(--mut);font-size:.9rem;flex:0 0 auto;text-align:right}
+#welcome label{display:block}
+#welcome label:has(input[type=checkbox]){padding:.35rem 0}
+#welcome input[type=checkbox]{width:auto;margin-right:.4rem}
 .hide{display:none}
 </style></head><body>
 <header><b>RideTribe</b><small class="mut">on Switchback</small><span id="who"></span></header>
@@ -139,9 +142,72 @@ async function boot() {
   META = await api("/api/rt/meta"); ME = await api("/api/rt/me");
   $("#who").textContent = ME.display_name; $("#tabs").hidden = false;
   registerServiceWorker();
-  const inv = new URLSearchParams(location.search).get("ride"); if (inv) return ride(+inv);
-  await refreshRideTabVisibility();
-  show(TAB);
+  const inv = new URLSearchParams(location.search).get("ride");
+  const openDestination = async () => {
+    await refreshRideTabVisibility();
+    if (inv) return ride(+inv);
+    show(TAB);
+  };
+  if (ME.onboarding_pending) return onboarding(openDestination);
+  await openDestination();
+}
+function onboarding(onDone) {
+  $("#tabs").hidden = true;
+  $("#main").innerHTML = `<form id="welcome" class="card">
+    <section id="welcome-identity">
+      <h2 tabindex="-1">Welcome to RideTribe</h2>
+      <label for="welcome-name">Display name or alias</label>
+      <input id="welcome-name" maxlength="40" value="${esc(ME.display_name)}">
+      <label><input id="welcome-discoverable" type="checkbox" ${ME.discoverable ? "checked" : ""}> Let signed-in riders find me in Discover</label>
+      <p class="mut">Your home stays private unless you share it with a buddy.</p>
+    </section>
+    <section id="welcome-styles" hidden>
+      <h2 tabindex="-1">What do you like to ride?</h2>
+      <p class="mut">Choose any ride styles you enjoy. You can add a home or enable ride reminders later under Me.</p>
+      ${META.styles.map(style => `<label><input type="checkbox" name="style" value="${esc(style)}" ${ME.styles.includes(style) ? "checked" : ""}>${esc(style)}</label>`).join("")}
+    </section>
+    <div class="row">
+      <button id="welcome-back" type="button" hidden>Back</button>
+      <button id="welcome-next" class="p" type="submit">Next</button>
+      <button id="welcome-skip" type="button">Skip for now</button>
+    </div>
+    <div id="welcome-status" role="status"></div>
+  </form>`;
+  const form = $("#welcome"), identity = $("#welcome-identity"), styles = $("#welcome-styles");
+  const next = $("#welcome-next"), back = $("#welcome-back");
+  function showStep(showStyles) {
+    identity.hidden = showStyles;
+    styles.hidden = !showStyles;
+    back.hidden = !showStyles;
+    next.textContent = showStyles ? "Save and continue" : "Next";
+    (showStyles ? styles : identity).querySelector("h2").focus();
+  }
+  async function finish(fields) {
+    const buttons = [...form.querySelectorAll("button")];
+    buttons.forEach(button => { button.disabled = true; });
+    try {
+      if (fields || ME.onboarding_pending) ME = await api("/api/rt/profile", fields || {discoverable: false});
+    } catch (error) {
+      flash($("#welcome-status"), error.message);
+      buttons.forEach(button => { button.disabled = false; });
+      return;
+    }
+    $("#who").textContent = ME.display_name;
+    $("#tabs").hidden = false;
+    await onDone();
+  }
+  form.onsubmit = e => {
+    e.preventDefault();
+    if (styles.hidden) return showStep(true);
+    return finish({
+      display_name: $("#welcome-name").value,
+      discoverable: $("#welcome-discoverable").checked,
+      styles: [...form.querySelectorAll('[name="style"]:checked')].map(input => input.value),
+    });
+  };
+  back.onclick = () => showStep(false);
+  $("#welcome-skip").onclick = () => finish(null);
+  showStep(false);
 }
 function todayLocal() { const d = new Date(), p = n => String(n).padStart(2, "0"); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; }
 async function todaysRides() {
@@ -214,7 +280,7 @@ async function profile() {
     <div class="row"><select id="bc">${META.bike_categories.map(c => `<option>${c}</option>`).join("")}</select><input id="bm" placeholder="make / model (optional, private)"></div>
     <button id="addb">Add bike</button></div>
     <div class="card"><h3>Invite a friend</h3><p class="mut">One-time link; when they join you become buddies. Nothing is shared until you choose.</p><button id="inv">Create invite link</button><div id="il"></div></div>
-    <div class="card"><button id="out">Sign out</button></div>`;
+    <div class="card"><button id="welcome-restart">Restart onboarding</button> <button id="out">Sign out</button></div>`;
   $("#units").onchange = async () => { try {
     const st = await api("/api/state"), prefs = {...(st.user.prefs || {}), units: $("#units").value};  // keep the other saved prefs
     await api("/api/prefs", {prefs}); PREFS = prefs; profile(); } catch (e) { flash($("#um"), e.message); } };
@@ -298,6 +364,7 @@ async function profile() {
   m.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { await api("/api/rt/bikes/delete", {id: +b.dataset.del}); profile(); });
   $("#inv").onclick = async () => { const t = await api("/api/rt/invite-link", {}); const url = `${location.origin}/static/ridetribe.html?invite=${t.token}`;
     $("#il").innerHTML = `<input readonly value="${esc(url)}" onclick="this.select()"><p class="mut">Valid 7 days, single use.</p>`; };
+  $("#welcome-restart").onclick = () => onboarding(profile);
   $("#out").onclick = async () => { await api("/api/logout", {}); location.reload(); };
 }
 

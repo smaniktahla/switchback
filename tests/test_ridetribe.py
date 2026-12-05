@@ -46,6 +46,25 @@ def rt():
     httpd.shutdown()
 
 
+def test_first_login_onboarding_can_be_skipped_privately(rt):
+    _, riders, _ = rt
+    rider = Client(riders["alice"].port)
+    assert rider.post("/api/rt/signup", {"username": "newrider", "password": PW})[0] == 200
+    _, profile = rider.get("/api/rt/me")
+    assert profile["onboarding_pending"] is True
+    assert profile["discoverable"] is False
+
+    status, profile = rider.post("/api/rt/profile", {"discoverable": False})
+    assert status == 200
+    assert profile["onboarding_pending"] is False
+    assert profile["discoverable"] is False
+    assert riders["alice"].get(f"/api/rt/riders/{profile['id']}")[0] == 404
+
+    other_device = Client(riders["alice"].port)
+    assert other_device.post("/api/login", {"username": "newrider", "password": PW})[0] == 200
+    assert other_device.get("/api/rt/me")[1]["onboarding_pending"] is False
+
+
 def test_profile_bikes_and_privacy_defaults(rt):
     m, r, ids = rt; a = r["alice"]
     st, me = a.post("/api/rt/profile", {"display_name": "Alice", "styles": ["twisties", "touring"], "dist_min_km": 80, "dist_max_km": 300,

@@ -342,6 +342,7 @@ class Tribe:
         if p["gender"] and (me or (rel == "buddy" and self.granted(uid, viewer, "gender"))):
             out["gender"] = p["gender"]
         if me:
+            out["onboarding_pending"] = bool(p.get("new"))
             out["discoverable"] = bool(p["discoverable"])
             out["grants_given"] = [dict(r) for r in self.s.q("SELECT grantee, field FROM rt_grants WHERE owner=? ORDER BY grantee, field", uid)]
             out["ride_guidelines"] = json.loads(p["ride_guidelines"])
