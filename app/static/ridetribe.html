@@ -61,6 +61,8 @@ body{padding-bottom:calc(3.75rem + env(safe-area-inset-bottom))}
 #helpheading h2{margin:0}
 #helpcontent ul{list-style:none;margin:1rem 0;padding:0;display:grid;gap:.4rem}
 #helpcontent li button{width:100%;text-align:left}
+#reportform img{display:block;max-width:100%;max-height:12rem;margin:.5rem 0}
+#reportform textarea{display:block;width:100%;min-height:6rem;margin:.3rem 0 .7rem}
 </style></head><body>
 <header><b>RideTribe</b><small class="mut">on Switchback</small><span id="who"></span></header>
 <nav id="tabs" hidden><button data-t="ride" id="ridetab" hidden>Let's Ride</button><button data-t="rides" class="p">Planned</button><button data-t="open">Open rides</button><button data-t="tribe">Tribe</button><button data-t="discover">Discover</button><button data-t="profile">Me</button></nav>
@@ -73,6 +75,21 @@ body{padding-bottom:calc(3.75rem + env(safe-area-inset-bottom))}
   </div>
   <div id="helpcontent"></div>
   <button type="button" id="helptopics">All help topics</button>
+  <button type="button" id="reportopen" hidden>Report a problem</button>
+  <form id="reportform" hidden>
+    <label for="reportnote">What happened?</label>
+    <textarea id="reportnote" maxlength="2000" required></textarea>
+    <label for="reportfile">Screenshot (optional)</label>
+    <input type="file" id="reportfile" accept="image/png,image/jpeg,image/webp">
+    <div id="reportpreview" hidden>
+      <img id="reportimage" alt="Screenshot to send with your report">
+      <button type="button" id="reportremove">Remove screenshot</button>
+    </div>
+    <p class="mut">Check your screenshot for private details before sending it to the development inbox.</p>
+    <button class="p" type="submit">Send report</button>
+    <button type="button" id="reportback">Back to Help</button>
+    <div id="reportstatus" role="status"></div>
+  </form>
 </dialog>
 <script src="/static/vendor/leaflet.js"></script>
 <script>
@@ -92,6 +109,9 @@ let helpTopic = "login";
 const helpDialog = $("#helpguide");
 const helpContent = $("#helpcontent");
 function renderHelp(topic) {
+  $("#reportform").hidden = true;
+  $("#reportopen").hidden = !ME;
+  helpContent.hidden = false;
   const index = topic === null;
   $("#helptitle").textContent = index ? "All help topics" : HELP_TOPICS[topic][0];
   $("#helptopics").hidden = index;
@@ -109,6 +129,62 @@ helpContent.onclick = e => {
 };
 helpDialog.onclose = () => $("#helpopen").focus();
 
+const reportForm = $("#reportform");
+const reportFile = $("#reportfile");
+const reportImage = $("#reportimage");
+const reportStatus = $("#reportstatus");
+let reportPreviewUrl;
+function clearReportScreenshot() {
+  if (reportPreviewUrl) URL.revokeObjectURL(reportPreviewUrl);
+  reportPreviewUrl = null;
+  reportFile.value = "";
+  reportImage.removeAttribute("src");
+  $("#reportpreview").hidden = true;
+}
+reportFile.onchange = () => {
+  const file = reportFile.files[0];
+  if (reportPreviewUrl) URL.revokeObjectURL(reportPreviewUrl);
+  reportPreviewUrl = file ? URL.createObjectURL(file) : null;
+  $("#reportpreview").hidden = !file;
+  if (file) reportImage.src = reportPreviewUrl;
+  else reportImage.removeAttribute("src");
+};
+$("#reportremove").onclick = clearReportScreenshot;
+$("#reportopen").onclick = () => {
+  $("#helptitle").textContent = "Report a problem";
+  $("#helptopics").hidden = true;
+  $("#reportopen").hidden = true;
+  helpContent.hidden = true;
+  reportForm.hidden = false;
+  $("#reportnote").focus();
+};
+$("#reportback").onclick = () => { renderHelp(helpTopic); $("#reportopen").focus(); };
+reportForm.onsubmit = async e => {
+  e.preventDefault();
+  const controls = [...reportForm.elements];
+  controls.forEach(control => { control.disabled = true; });
+  try {
+    const body = {note: $("#reportnote").value, screen: helpTopic};
+    const file = reportFile.files[0];
+    if (file) {
+      if (file.size > 1350000) throw new Error("Choose a screenshot under 1.35 MB.");
+      body.screenshot = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result.split(",", 2)[1]);
+        reader.onerror = () => reject(new Error("Could not read the screenshot."));
+        reader.readAsDataURL(file);
+      });
+    }
+    await api("/api/rt/report", body);
+    reportForm.reset();
+    clearReportScreenshot();
+    flash(reportStatus, "Report sent.", true);
+  } catch (error) {
+    flash(reportStatus, error.message);
+  } finally {
+    controls.forEach(control => { control.disabled = false; });
+  }
+};
 async function api(path, body, method = body === undefined ? "GET" : "POST") {
   const o = method === "GET" ? {cache: "no-store"} : {method, headers: {"Content-Type": "application/json", "X-Requested-With": "switchback"}, body: JSON.stringify(body)};
   const r = await fetch(path, o); const j = await r.json().catch(() => ({}));

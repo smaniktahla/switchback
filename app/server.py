@@ -586,6 +586,9 @@ def rt_get(h, path, qs):
 
 def rt_post(h, p, req, u):
     me = u["id"]
+    if p == "/api/rt/report":
+        from ridetribe_feedback import send_report
+        return send_report(me, req, h.headers.get("User-Agent", ""))
     if p == "/api/rt/profile":
         return RT.set_profile(me, req)
     if p == "/api/rt/push/subscribe":

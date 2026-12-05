@@ -51,3 +51,9 @@ Twisty-road discovery covers selected VA/MD/WV roads within about 110 miles of W
 RIDETRIBE_ENABLED=1 RIDETRIBE_OPEN_SIGNUP=1 RIDETRIBE_RIDER_INVITES=1 SWITCHBACK_PORT=8945 SWITCHBACK_DATA=/tmp/rt-dev SWITCHBACK_GH=http://<graphhopper>:8989 python app/server.py
 ```
 Use a separate data directory; never point a dev instance at production data.
+
+### Problem reports
+
+Signed-in riders can open Help to send a note and an optional screenshot. The server re-encodes screenshots to remove embedded metadata before mailing them. Reports include the rider ID, screen, app version, and browser.
+
+Set `RIDETRIBE_REPORT_SMTP_HOST` and `RIDETRIBE_REPORT_FROM` to enable delivery through an SMTP relay on port 587 with STARTTLS. If the relay requires authentication, set `RIDETRIBE_REPORT_SMTP_USER` and `RIDETRIBE_REPORT_SMTP_PASSWORD`. The recipient defaults to `salil@ninjamonkey.dev` and can be overridden with `RIDETRIBE_REPORT_TO`. Set `RIDETRIBE_VERSION` to the deployed revision.
