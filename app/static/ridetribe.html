@@ -51,6 +51,12 @@ label{color:var(--mut);font-size:.85rem}.row{display:flex;gap:.5rem;align-items:
 #welcome label{display:block}
 #welcome label:has(input[type=checkbox]){padding:.35rem 0}
 #welcome input[type=checkbox]{width:auto;margin-right:.4rem}
+.open-organizer{display:flex;gap:.65rem;align-items:center;margin:.65rem 0}
+.open-avatar{width:40px;height:40px;object-fit:cover;border-radius:50%}
+.open-preview{display:block;width:100%;aspect-ratio:8/3;border-radius:8px;background:#101820}
+.open-preview[hidden]{display:none}
+.open-ride-card{cursor:pointer}
+.open-ride-link{display:block;width:100%;padding:0;background:none;text-align:left;font-weight:700}
 .hide{display:none}
 body{padding-bottom:calc(3.75rem + env(safe-area-inset-bottom))}
 #helpbar{position:fixed;inset:auto 0 0;z-index:10;background:#0b0e11;border-top:1px solid #333b45;
@@ -563,12 +569,28 @@ async function openRides() {
   helpTopic = "open";
   const d = await api("/api/rt/rides/open"); const m = $("#main");
   m.innerHTML = `<h3>Open rides</h3><p class="mut">Rides any registered rider can see and ask to join — not your buddies-only rides, and not visible to anyone who isn't signed in.</p>` +
-    (d.rides.length ? d.rides.map(r => `<div class="card" data-r="${r.id}" style="cursor:pointer"><b>${esc(r.title)}</b> <span class="pill">${esc(r.ride_type)}</span>
-      <span class="mut">${esc(r.date)}</span><div class="mut">by ${esc(r.organizer_name)} · meet at ${esc(r.meetup_label)} · ${slotsLabel(r.slots)}</div>
-      <div class="row">${r.mine ? `<span class="mut">You're on this ride</span>` : r.pending ? `<span class="mut">Request pending</span>` :
-        r.slots.available === 0 ? `<span class="mut">Full</span>` : `<button class="p" data-join="${r.id}" style="flex:0 0 auto">${r.require_approval ? "Request to join" : "Join"}</button>`}</div></div>`).join("")
-      : `<p class="mut">No open rides right now.</p>`);
-  m.querySelectorAll("[data-r]").forEach(c => c.onclick = () => ride(+c.dataset.r));
+    (d.rides.length ? d.rides.map(r => {
+      const rideDate = new Date(r.date + "T00:00:00");
+      const date = Number.isNaN(rideDate.getTime()) ? (r.date || "Date TBD") : rideDate.toLocaleDateString([], {dateStyle: "medium"});
+      const time = r.depart_at ? new Date(r.depart_at).toLocaleTimeString([], {timeStyle: "short"}) : "Time TBD";
+      const experience = r.organizer_years_riding;
+      return `<article class="card open-ride-card" data-r="${r.id}">
+        <button type="button" class="open-ride-link">${esc(r.title)} <span class="pill">${esc(r.ride_type)}</span></button>
+        <p class="mut">${esc(date)} · ${esc(time)} · Meet at ${esc(r.meetup_label)} · ${slotsLabel(r.slots)}</p>
+        <img class="open-preview" src="/api/rt/rides/${r.id}/preview.png" alt="Group route preview" loading="lazy" width="640" height="240">
+        <div class="open-organizer">
+          ${r.organizer_avatar_url ? `<img class="open-avatar" src="${esc(r.organizer_avatar_url)}" alt="" loading="lazy" width="40" height="40">` : ""}
+          <div><b>${esc(r.organizer_name)}</b><div class="mut">Organizer${experience == null ? "" : ` · ${experience} ${experience === 1 ? "year" : "years"} riding`}</div></div>
+        </div>
+        <div class="row">${r.mine ? `<span class="mut">You're on this ride</span>` : r.pending ? `<span class="mut">Request pending</span>` :
+          r.slots.available === 0 ? `<span class="mut">Full</span>` : `<button class="p" data-join="${r.id}" style="flex:0 0 auto">${r.require_approval ? "Request to join" : "Join"}</button>`}</div>
+      </article>`;
+    }).join("") : `<p class="mut">No open rides right now.</p>`);
+  m.querySelectorAll(".open-ride-card").forEach(card => card.onclick = () => ride(+card.dataset.r));
+  m.querySelectorAll(".open-preview, .open-avatar").forEach(img => {
+    img.onerror = () => { img.hidden = true; };
+    if (img.complete && !img.naturalWidth) img.hidden = true;
+  });
   m.querySelectorAll("[data-join]").forEach(b => b.onclick = async e => { e.stopPropagation();
     try { const res = await api("/api/rt/rides/join", {ride: +b.dataset.join}); if (res.status === "joined") ride(+b.dataset.join); else openRides(); }
     catch (e2) { alert(e2.message); } });

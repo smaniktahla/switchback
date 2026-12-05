@@ -353,6 +353,17 @@ class H(SimpleHTTPRequestHandler):
             if path.startswith("/api/rt/"):
                 from urllib.parse import parse_qs, urlsplit
                 qs = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+                preview = re.fullmatch(r"/api/rt/rides/(\d+)/preview\.png", path)
+                if preview:
+                    u = self.need()
+                    image = RT.open_ride_preview(u["id"], int(preview.group(1)))
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", str(len(image)))
+                    self.end_headers()
+                    self.wfile.write(image)
+                    return
                 if path.endswith("/gpx"):                                   # /api/rt/rides/<id>/gpx?personal=1
                     u = self.need()
                     try:

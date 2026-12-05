@@ -24,7 +24,7 @@ import json
 import math
 import time
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from store import ApiError
 from switchback import weather
@@ -840,18 +840,55 @@ class Tribe:
     def open_rides(self, viewer):
         rows = self.s.q("""SELECT r.*, COALESCE(NULLIF(p.display_name, ''), u.username) AS organizer_name
                            FROM rt_rides r JOIN users u ON u.id=r.organizer LEFT JOIN rt_profiles p ON p.user_id=r.organizer
-                           WHERE r.visibility='open' AND NOT EXISTS (
+                           WHERE r.visibility='open' AND u.disabled=0 AND NOT EXISTS (
                                SELECT 1 FROM rt_blocks b WHERE (b.blocker=? AND b.blocked=r.organizer) OR (b.blocked=? AND b.blocker=r.organizer))
                            ORDER BY r.ride_date, r.id""", viewer, viewer)
         out = []
         for r in rows:
             mine = bool(self.s.one("SELECT 1 FROM rt_attendees WHERE ride_id=? AND user_id=?", r["id"], viewer))
             pending = bool(self.s.one("SELECT 1 FROM rt_ride_requests WHERE ride_id=? AND user_id=?", r["id"], viewer))
+            try:
+                profile = self.profile_view(viewer, r["organizer"])
+            except ApiError as error:
+                if error.status != 404:
+                    raise
+                profile = {}
             out.append({"id": r["id"], "title": r["title"], "ride_type": r["ride_type"], "date": r["ride_date"],
-                        "organizer_name": r["organizer_name"], "meetup_label": json.loads(r["meetup"])["label"],
+                        "depart_at": r["depart_at"], "organizer_name": r["organizer_name"],
+                        "organizer_years_riding": profile.get("years_riding"),
+                        "organizer_avatar_url": (f"/api/rt/riders/{r['organizer']}/avatar?v={profile['avatar_updated']}"
+                                                 if profile.get("avatar_updated") else None),
+                        "meetup_label": json.loads(r["meetup"])["label"],
                         "require_approval": bool(r["require_approval"]), "slots": self._slots(r["id"], r["max_riders"]),
                         "mine": mine, "pending": pending})
         return out
+
+    def open_ride_preview(self, viewer, rid):
+        r = self._ride(viewer, rid)
+        if r["visibility"] != "open":
+            raise ApiError(404, "No such open ride.")
+        organizer = self._visible_user(viewer, r["organizer"])
+        points = self._group_route(r, organizer)["points"]
+        width, height, margin = 640, 240, 24
+        image = Image.new("RGB", (width, height), "#101820")
+        draw = ImageDraw.Draw(image)
+
+        # Approximate local projection, then fit the route in the thumbnail without stretching it.
+        lon, lat = points[0][:2]
+        longitude_scale = math.cos(math.radians(lat))
+        projected = [((p[0] - lon) * longitude_scale, lat - p[1]) for p in points]
+        xs, ys = zip(*projected)
+        mid_x, mid_y = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+        span = max((max(xs) - min(xs)) / (width - 2 * margin),
+                   (max(ys) - min(ys)) / (height - 2 * margin), 1e-9)
+        pixels = [(width / 2 + (x - mid_x) / span, height / 2 + (y - mid_y) / span) for x, y in projected]
+        if len(pixels) > 1:
+            draw.line(pixels, fill="#ff8a3d", width=6, joint="curve")
+        start_x, start_y = pixels[0]
+        draw.ellipse((start_x - 6, start_y - 6, start_x + 6, start_y + 6), fill="#e8ecf1", outline="#101820", width=2)
+        out = io.BytesIO()
+        image.save(out, format="PNG")
+        return out.getvalue()
 
     def request_join(self, viewer, rid):
         """Self-join (or self-request, if the organizer requires approval) an open ride. Never usable on a private

@@ -4,6 +4,8 @@ ride (the default) behaves exactly as before: invite-only, invisible to anyone n
 
 Author: Claude (Claude Code on AI1). GraphHopper is stubbed with straight lines, same as test_ridetribe.py.
 """
+import base64
+import io
 import importlib.util
 import math
 import os
@@ -14,6 +16,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_accounts import Client  # noqa: E402
@@ -46,11 +49,49 @@ def rt():
     httpd.shutdown()
 
 
+def test_open_ride_card_shows_visible_organizer_and_group_route(rt):
+    _, riders, _ = rt
+    organizer, viewer = riders["alice"], riders["bob"]
+    photo = io.BytesIO()
+    Image.new("RGB", (12, 12), "red").save(photo, "JPEG")
+    assert organizer.post("/api/rt/avatar", {"image": base64.b64encode(photo.getvalue()).decode()})[0] == 200
+    assert organizer.post("/api/rt/profile", {"years_riding": 12, "discoverable": True})[0] == 200
+    status, created = organizer.post("/api/rt/rides", {
+        "title": "Preview test", "ride_type": "standard", "visibility": "open", "date": "2030-01-02",
+        "depart_at": "2030-01-02T15:00:00Z", "meetup": {"point": MEETUP, "label": "Meetup"},
+        "destination": {"point": [-77.2, 38.6], "label": "Destination"},
+    })
+    assert status == 200
+    rid = created["id"]
+
+    def listing_row():
+        return next(r for r in viewer.get("/api/rt/rides/open")[1]["rides"] if r["id"] == rid)
+
+    row = listing_row()
+    assert row["date"] == "2030-01-02"
+    assert row["depart_at"] == "2030-01-02T15:00:00Z"
+    assert row["organizer_years_riding"] == 12
+    assert viewer.get(row["organizer_avatar_url"])[0] == 200
+    preview = f"/api/rt/rides/{rid}/preview.png"
+    status, png = viewer.get(preview)
+    assert status == 200
+    with Image.open(io.BytesIO(png)) as thumbnail:
+        assert thumbnail.size == (640, 240)
+        assert any(color == (255, 138, 61) for _, color in thumbnail.getcolors())
+    assert Client(viewer.port).get(preview)[0] == 401
+
+    organizer.post("/api/rt/profile", {"discoverable": False})
+    row = listing_row()
+    assert row["organizer_avatar_url"] is None
+    assert row["organizer_years_riding"] is None
+
+
 def test_private_ride_invisible_to_a_stranger(rt):
     m, r, ids = rt
     st, created = r["alice"].post("/api/rt/rides", {"title": "Private ride", "meetup": {"point": MEETUP, "label": "Meetup"}})
     rid = created["id"]
     assert r["bob"].get(f"/api/rt/rides/{rid}")[0] == 404
+    assert r["bob"].get(f"/api/rt/rides/{rid}/preview.png")[0] == 404
     assert r["bob"].post("/api/rt/rides/join", {"ride": rid})[0] == 404
     # not in the open-rides listing either
     assert rid not in [x["id"] for x in r["bob"].get("/api/rt/rides/open")[1]["rides"]]
