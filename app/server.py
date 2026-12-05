@@ -562,12 +562,16 @@ if RIDETRIBE:
     coverage = f"Ranked roads loaded for: {DATA['coverage']}." if DATA.get("states_ingested") else COVERAGE
     RT = Tribe(STORE, lambda req, user: build(req, user), lambda a, b, prof="car", instructions=False: gh_route(a, b, prof, instructions), lambda route, name: gpx(route, name),
                lambda uid=None: DATA["candidates"] + (STORE.roads_for(uid) if uid else []), send_push=send_push, coverage=coverage)
+    from ridetribe_voice import RideVoice
+    VOICE = RideVoice(RT, auth_enabled=AUTH_ON)
 
 
 # Shared equipment routes contributed by Codex.
 def rt_get(h, path, qs):
     u = h.need()
     parts = path.split("/")[3:]                                         # /api/rt/<...>
+    if parts == ["talk"]:
+        return VOICE.list_rooms(u["id"])
     if parts == ["me"]:
         return RT.profile_view(u["id"], u["id"])
     if len(parts) == 2 and parts[0] == "riders":
@@ -603,6 +607,8 @@ def rt_get(h, path, qs):
 
 def rt_post(h, p, req, u):
     me = u["id"]
+    if p == "/api/rt/talk":
+        return VOICE.join(me, req.get("ride"))
     if p == "/api/rt/report":
         from ridetribe_feedback import send_report
         return send_report(me, req, h.headers.get("User-Agent", ""))

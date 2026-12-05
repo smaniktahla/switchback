@@ -63,3 +63,23 @@ For a local relay or SSH tunnel, use `RIDETRIBE_REPORT_LOCAL_RELAY_PORT` with `R
 ### Buddy invite email
 
 **Invite a friend** can email the existing one-time buddy link or create a link to share manually. Email invites reuse the report SMTP relay and require `RIDETRIBE_LANDING_HOST` so recipients get the public URL. Set `RIDETRIBE_INVITE_FROM` to an address authorized by that relay to override the default `RIDETRIBE_REPORT_FROM` sender.
+
+### Ride-day group calls
+
+**Talk** lists calls for today's rides the signed-in rider organizes or has confirmed.
+The server rechecks eligibility before issuing a five-minute LiveKit join token scoped to the
+specific room and microphone publishing. Riders join with the mic off and can switch back to
+**Let's Ride** without ending the call.
+
+Set `RIDETRIBE_VOICE_URL` to a trusted WSS signaling URL and configure
+`RIDETRIBE_VOICE_API_KEY` and `RIDETRIBE_VOICE_API_SECRET` for that LiveKit server.
+Optionally set `RIDETRIBE_VOICE_TIMEZONE` to an IANA zone name for the ride-day boundary
+(the server's local zone is the default). Voice requires account authentication. Build the
+browser module with `npm ci && npm run build:ride-talk` under `deploy/voice-lab` and install
+the generated `app/static/ride-talk.js` on the web server. The Python runtime also needs PyJWT
+from `requirements.txt`.
+
+Deploy LiveKit signaling and media for the intended networks before enabling these settings.
+A signaling-only HTTP tunnel does not provide media connectivity. This first integration checks
+membership at token issuance and does not immediately evict already-connected riders after
+an RSVP or block change. The separate Voice Lab documents the stationary headset test.

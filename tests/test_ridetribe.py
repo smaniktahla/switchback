@@ -294,3 +294,51 @@ def test_email_invite_uses_same_link_and_survives_mail_failure(rt, monkeypatch):
     assert status == 200 and fallback["emailed"] is False
     assert fallback["url"].endswith(fallback["token"])
     assert organizer.post(path)[0] == 200
+
+
+def test_ride_day_voice_requires_confirmed_membership_and_issues_audio_only_tokens(rt, monkeypatch):
+    import datetime
+    import jwt
+    from ridetribe_voice import RideVoice
+
+    server, riders, _ = rt
+    organizer = riders["alice"]
+    viewer = Client(organizer.port)
+    assert viewer.post("/api/rt/signup", {"username": "voicerider", "password": PW})[0] == 200
+    viewer_id = viewer.get("/api/rt/me")[1]["id"]
+    now = datetime.datetime(2030, 1, 2, 15, tzinfo=datetime.timezone.utc)
+    status, ride = organizer.post("/api/rt/rides", {
+        "title": "Voice test", "date": "2030-01-02", "visibility": "open",
+        "meetup": {"point": MEETUP, "label": "Meetup"},
+    })
+    assert status == 200
+    ride_id = ride["id"]
+    path = "/api/rt/talk"
+    monkeypatch.setenv("RIDETRIBE_VOICE_URL", "wss://voice.example.org")
+    monkeypatch.setenv("RIDETRIBE_VOICE_API_KEY", "test-key")
+    secret = "test-secret-for-livekit-" * 2
+    monkeypatch.setenv("RIDETRIBE_VOICE_API_SECRET", secret)
+    voice = RideVoice(server.RT)
+    monkeypatch.setattr(voice, "now", lambda: now)
+    monkeypatch.setattr(server, "VOICE", voice)
+    assert not RideVoice(server.RT, auth_enabled=False).enabled
+    assert Client(organizer.port).post(path, {"ride": ride_id})[0] == 401
+    assert viewer.post(path, {"ride": ride_id})[0] == 404
+    assert viewer.get(path)[1]["rides"] == []
+
+    assert viewer.post("/api/rt/rides/join", {"ride": ride_id})[0] == 200
+    assert viewer.get(path)[1]["rides"] == [{"id": ride_id, "title": "Voice test"}]
+    status, credentials = viewer.post(path, {"ride": ride_id})
+    assert status == 200 and credentials["url"] == "wss://voice.example.org"
+    claims = jwt.decode(credentials["token"], secret, algorithms=["HS256"], options={"verify_exp": False, "verify_nbf": False})
+    assert claims["exp"] - claims["nbf"] == 300
+    assert claims["sub"] == f"rider-{viewer_id}"
+    assert claims["video"] == {
+        "room": f"ridetribe-ride-{ride_id}", "roomJoin": True, "canPublish": True,
+        "canPublishSources": ["microphone"], "canSubscribe": True, "canPublishData": False,
+    }
+    assert viewer.post("/api/rt/rides/rsvp", {"ride": ride_id, "rsvp": "maybe"})[0] == 200
+    assert viewer.post(path, {"ride": ride_id})[0] == 404
+    assert organizer.post(path, {"ride": ride_id})[0] == 200
+    monkeypatch.setattr(voice, "now", lambda: now + datetime.timedelta(days=1))
+    assert organizer.post(path, {"ride": ride_id})[0] == 404

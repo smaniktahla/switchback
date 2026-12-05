@@ -17,6 +17,11 @@
 header{display:flex;align-items:center;gap:.6rem;padding:.7rem 1rem;background:#0b0e11;position:sticky;top:0;z-index:5}
 header b{color:var(--acc);font-size:1.15rem}header span{margin-left:auto;color:var(--mut);font-size:.85rem}
 nav{display:flex;gap:.3rem;padding:.4rem;background:#0b0e11;overflow-x:auto}nav button{flex:1}
+nav[hidden]{display:none}
+#ride-tabs{max-width:720px;margin:auto;background:transparent}
+#tabs button,#ride-tabs button{min-height:44px}
+#talktab[data-active]::after{content:"";display:inline-block;width:.5em;height:.5em;margin-left:.35em;border-radius:50%;background:var(--ok)}
+#talk-roster{padding-left:1.2rem}
 main{padding:.8rem;max-width:720px;margin:auto}.card{background:var(--card);border-radius:10px;padding:.8rem;margin:.6rem 0}
 button{background:#2a313a;color:var(--fg);border:0;border-radius:8px;padding:.55rem .8rem;font:inherit;cursor:pointer}
 button.p{background:var(--acc);color:#111}button.on{outline:2px solid var(--acc)}button:disabled{opacity:.5}
@@ -75,7 +80,14 @@ body{padding-bottom:calc(3.75rem + env(safe-area-inset-bottom))}
 #reportform textarea{display:block;width:100%;min-height:6rem;margin:.3rem 0 .7rem}
 </style></head><body>
 <header><b>RideTribe</b><span id="who"></span></header>
-<nav id="tabs" hidden><button data-t="ride" id="ridetab" hidden>Let's Ride</button><button data-t="rides" class="p">Planned</button><button data-t="open">Open rides</button><button data-t="tribe">Tribe</button><button data-t="discover">Discover</button><button data-t="profile">Me</button></nav>
+<nav id="tabs" aria-label="Main navigation" hidden>
+  <button data-t="ridehub" class="p">Let's Ride</button><button data-t="talk" id="talktab">Talk</button>
+  <button data-t="tribe">Tribe</button><button data-t="discover">Discover</button><button data-t="profile">Me</button>
+</nav>
+<nav id="ride-tabs" aria-label="Let's Ride navigation" hidden>
+  <button data-t="rides">Planned</button><button data-t="open">Upcoming Open Rides</button><button data-t="ride" id="ridetab" hidden>Ride today</button>
+</nav>
+<div id="talk-tracks"></div>
 <main id="main"></main>
 <footer id="helpbar"><button type="button" id="helpopen" aria-haspopup="dialog" aria-controls="helpguide">Help</button></footer>
 <dialog id="helpguide" aria-labelledby="helptitle">
@@ -112,10 +124,11 @@ const HELP_TOPICS = {
   reminders: ["Ride reminders", "In Me, set your home and enable ride reminders on this device. Allow notifications in your browser. Set a departure time for the ride and RSVP Yes to receive a reminder based on your travel time and buffer. On iPhone, add RideTribe to your Home Screen and enable reminders from there."],
   rides: ["Planned rides and RSVP", "Open a ride from Planned to see its route and RSVP. Choose Yes to confirm, Maybe if you're unsure, or No to decline. Use the group GPX for the shared route or My GPX to include your own approach and return."],
   plan: ["Plan a ride", "Choose a ride type and date, set a meetup, and add any stops or a destination. Preview the route before saving. Set a departure time if you want confirmed riders to get leave-by estimates and reminders."],
-  open: ["Open rides", "Browse rides with places available. Use Join or Request to join, depending on whether the organizer requires approval."],
+  open: ["Upcoming Open Rides", "Browse rides with places available. Use Join or Request to join, depending on whether the organizer requires approval."],
   tribe: ["Buddies and sharing", "Use Tribe to review buddy requests and manage who can see details you share. Review or revoke sharing for each buddy here."],
   discover: ["Find riders", "Search for discoverable riders by name or filter by riding style and bike category. Send a buddy request from a rider's card."],
-  navigation: ["Navigation", "Open Let's Ride on ride day to see the route and directions. Allow location access to show your position and follow your progress. Set up navigation while stopped."],
+  talk: ["Group calls", "On ride day, open Talk to join the group call for a ride you organized or confirmed. You join with the mic off. You can return to the map while still in the call."],
+  navigation: ["Navigation", "Open Ride today under Let's Ride on ride day to see the route and directions. Allow location access to show your position and follow your progress. Set up navigation while stopped."],
 };
 let helpTopic = "login";
 const helpDialog = $("#helpguide");
@@ -240,7 +253,8 @@ async function api(path, body, method = body === undefined ? "GET" : "POST") {
   const r = await fetch(path, o); const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || r.status); return j;
 }
-let META, ME, TAB = "rides";
+let META, ME, TAB = "rides", RIDE_SECTION = "rides";
+const rideSections = new Set(["rides", "open", "ride"]);
 // Distance units are an account preference shared with Switchback (miles unless the rider picks km). The server stays in km.
 let PREFS = {};
 const MI = 0.621371, miles = () => PREFS.units !== "km", UL = () => miles() ? "mi" : "km";
@@ -326,7 +340,7 @@ async function boot() {
   const inv = new URLSearchParams(location.search).get("ride");
   const openDestination = async () => {
     await refreshRideTabVisibility();
-    if (inv) return ride(+inv);
+    if (inv) { updateNavigation("rides"); return ride(+inv); }
     show(TAB);
   };
   if (ME.onboarding_pending) return onboarding(openDestination);
@@ -335,6 +349,7 @@ async function boot() {
 function onboarding(onDone) {
   helpTopic = "onboarding";
   $("#tabs").hidden = true;
+  $("#ride-tabs").hidden = true;
   $("#main").innerHTML = `<form id="welcome" class="card">
     <section id="welcome-identity">
       <h2 tabindex="-1">Welcome to RideTribe</h2>
@@ -436,11 +451,24 @@ function resetPassword(token) {
     }
   };
 }
-document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => show(b.dataset.t));
+document.querySelectorAll("#tabs button, #ride-tabs button").forEach(b => b.onclick = () => show(b.dataset.t));
+function updateNavigation(t) {
+  const underRide = rideSections.has(t);
+  if (underRide) RIDE_SECTION = t;
+  $("#ride-tabs").hidden = !underRide;
+  const mainTab = underRide ? "ridehub" : t;
+  document.querySelectorAll("#tabs button, #ride-tabs button").forEach(button => {
+    const active = button.dataset.t === mainTab || (underRide && button.dataset.t === t);
+    button.classList.toggle("p", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+}
 function show(t) {
+  if (t === "ridehub") t = RIDE_SECTION === "ride" && $("#ridetab").hidden ? "rides" : RIDE_SECTION;
   if (TAB === "ride" && t !== "ride") stopNavWatch();
-  TAB = t; document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("p", b.dataset.t === t));
-  ({ride: rideTab, rides, open: openRides, tribe, discover, profile})[t]();
+  TAB = t;
+  updateNavigation(t);
+  return ({ride: rideTab, rides, open: openRides, talk, tribe, discover, profile})[t]();
 }
 
 function riderCard(v, actions = "") {
@@ -665,7 +693,7 @@ async function profile() {
       inviteLink.select();
     }
   };
-  $("#welcome-restart").onclick = () => onboarding(profile);
+  $("#welcome-restart").onclick = () => onboarding(() => show("profile"));
   $("#out").onclick = async () => { await api("/api/logout", {}); location.reload(); };
 }
 
@@ -730,7 +758,7 @@ function slotsLabel(slots) { return slots.max == null ? `${slots.filled} riding`
 async function openRides() {
   helpTopic = "open";
   const d = await api("/api/rt/rides/open"); const m = $("#main");
-  m.innerHTML = `<h3>Open rides</h3><p class="mut">Rides any registered rider can see and ask to join — not your buddies-only rides, and not visible to anyone who isn't signed in.</p>` +
+  m.innerHTML = `<h3>Upcoming Open Rides</h3><p class="mut">Rides any registered rider can see and ask to join — not your buddies-only rides, and not visible to anyone who isn't signed in.</p>` +
     (d.rides.length ? d.rides.map(r => {
       const rideDate = new Date(r.date + "T00:00:00");
       const date = Number.isNaN(rideDate.getTime()) ? (r.date || "Date TBD") : rideDate.toLocaleDateString([], {dateStyle: "medium"});
@@ -755,7 +783,7 @@ async function openRides() {
         <div class="row">${r.mine ? `<span class="mut">You're on this ride</span>` : r.pending ? `<span class="mut">Request pending</span>` :
           r.slots.available === 0 ? `<span class="mut">Full</span>` : `<button class="p" data-join="${r.id}" style="flex:0 0 auto">${r.require_approval ? "Request to join" : "Join"}</button>`}</div>
       </article>`;
-    }).join("") : `<p class="mut">No open rides right now.</p>`);
+    }).join("") : `<p class="mut">No upcoming open rides right now.</p>`);
   m.querySelectorAll(".open-ride-card").forEach(card => card.onclick = () => ride(+card.dataset.r));
   m.querySelectorAll(".open-avatar").forEach(img => {
     img.onerror = () => { img.hidden = true; };
@@ -1352,6 +1380,7 @@ async function renderNav(el, id) {
   stopNavWatch();
   el.innerHTML = `<p class="mut">Loading…</p>`;
   let r; try { r = await api(`/api/rt/rides/${id}`); } catch (e) { el.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  if (!el.isConnected) return;
   const steps = buildNavSteps(r);
   el.innerHTML = `
     <div class="navtop"><button class="p navbig" id="navrecenter">Recenter</button><button class="navbig" id="navtoggle">${NAV_VIEW === "map" ? "Steps" : "Map"}</button></div>
@@ -1390,10 +1419,124 @@ async function renderNav(el, id) {
     $("#navbanner").innerHTML = `${msg}<small>Steps and map still work without it.</small>`;
   }, {enableHighAccuracy: true, maximumAge: 5000, timeout: 15000});
 }
+let rideCall, talkJoining = false;
+function refreshTalkIndicator() {
+  const button = $("#talktab");
+  button.toggleAttribute("data-active", Boolean(rideCall));
+  button.setAttribute("aria-label", rideCall ? "Talk, in group call" : "Talk");
+}
+
+function talkError(message) {
+  if ($("#talk-status")) flash($("#talk-status"), message);
+}
+
+function updateTalkCall(call) {
+  if (rideCall !== call) return;
+  if (call.state === "disconnected" && !talkJoining) {
+    rideCall = null;
+    $("#talk-tracks").replaceChildren();
+    refreshTalkIndicator();
+    if (TAB === "talk") talk("Call disconnected. Join again to reconnect.");
+    return;
+  }
+  const mic = $("#talk-mic");
+  if (!mic) return;
+  mic.textContent = call.muted ? "Turn mic on" : "Mute mic";
+  mic.disabled = call.state !== "connected";
+  $("#talk-speaker").hidden = !call.needsSpeakerAction;
+  $("#talk-roster").replaceChildren(...call.participants.map(name => {
+    const item = document.createElement("li");
+    item.textContent = name;
+    return item;
+  }));
+  const state = call.state === "connected" ? (call.muted ? "Mic is off." : "Mic is on.")
+    : call.state === "reconnecting" ? "Reconnecting…" : "Joining…";
+  $("#talk-status").textContent = state;
+}
+
+async function talk(message = "") {
+  helpTopic = "talk";
+  $("#main").innerHTML = `<div class="card"><h3>Talk</h3>
+    <div id="talk-status" role="status">${esc(message)}</div><div id="talk-content"></div></div>`;
+  const content = $("#talk-content");
+  if (rideCall) {
+    const call = rideCall;
+    content.innerHTML = `<h4>${esc(call.title)}</h4><div class="row">
+      <button id="talk-mic" type="button">Turn mic on</button>
+      <button id="talk-speaker" type="button" hidden>Enable speaker audio</button>
+      <button id="talk-leave" type="button">Leave call</button></div><ul id="talk-roster" aria-label="Riders in call"></ul>`;
+    $("#talk-mic").onclick = async event => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try { await call.toggleMicrophone(); updateTalkCall(call); }
+      catch { updateTalkCall(call); talkError("Could not use the mic. Check browser permission and your headset."); }
+    };
+    $("#talk-speaker").onclick = async () => {
+      try { await call.startAudio(); } catch { talkError("Could not start speaker audio."); }
+    };
+    $("#talk-leave").onclick = async () => {
+      rideCall = null;
+      $("#talk-tracks").replaceChildren();
+      refreshTalkIndicator();
+      await call.disconnect();
+      if (TAB === "talk") talk("You left the call.");
+    };
+    updateTalkCall(call);
+    return;
+  }
+  content.textContent = talkJoining ? "Joining…" : "Loading calls…";
+  try {
+    const {enabled, rides} = await api("/api/rt/talk");
+    if (!content.isConnected || rideCall || talkJoining) return;
+    if (!enabled || !rides.length) {
+      content.textContent = enabled ? "No calls available for your confirmed rides today." : "Group calls aren’t available on this server yet.";
+      return;
+    }
+    content.innerHTML = `<p>Join while stopped. Your mic starts off.</p>
+      ${rides.map(r => `<div class="row listrow"><span>${esc(r.title)}</span>
+        <button class="p" type="button" data-talk-ride="${r.id}">Join call</button></div>`).join("")}`;
+    content.querySelectorAll("[data-talk-ride]").forEach(button => {
+      button.onclick = () => joinRideCall(rides.find(r => r.id === +button.dataset.talkRide));
+    });
+  } catch (error) {
+    if (content.isConnected) talkError(error.message);
+  }
+}
+
+async function joinRideCall(ride) {
+  if (talkJoining || rideCall) return;
+  talkJoining = true;
+  let call;
+  if ($("#talk-content")) $("#talk-content").textContent = "Joining…";
+  try {
+    const {createRideCall} = await import("/static/ride-talk.js");
+    const credentials = await api("/api/rt/talk", {ride: ride.id});
+    call = createRideCall({title: ride.title, tracks: $("#talk-tracks"), update: updateTalkCall});
+    rideCall = call;
+    refreshTalkIndicator();
+    if (TAB === "talk") talk();
+    await call.connect(credentials);
+  } catch (error) {
+    if (rideCall === call) {
+      rideCall = null;
+      $("#talk-tracks").replaceChildren();
+      refreshTalkIndicator();
+      if (call) await call.disconnect();
+    }
+    talkJoining = false;
+    if (TAB === "talk") talk(error.message || "Could not join the call.");
+    return;
+  } finally {
+    talkJoining = false;
+  }
+  if (TAB === "talk") talk();
+}
+
 async function rideTab() {
   helpTopic = "navigation";
   const m = $("#main"); m.innerHTML = `<p class="mut">Loading…</p>`;
   const todays = await todaysRides();
+  if (TAB !== "ride") return;
   if (!todays.length) { m.innerHTML = `<p class="mut">No ride today.</p>`; return; }
   if (!RIDE_SEL || !todays.some(r => r.id === RIDE_SEL)) RIDE_SEL = todays[0].id;
   m.innerHTML = (todays.length > 1 ? `<div class="row">${todays.map(r => `<button data-sel="${r.id}" class="${r.id === RIDE_SEL ? "p" : ""}" style="flex:0 0 auto">${esc(r.title)}</button>`).join("")}</div>` : "")

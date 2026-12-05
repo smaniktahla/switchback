@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "esbuild client.js --bundle --format=esm --outfile=dist/voice.js",
+    "build:ride-talk": "esbuild ride-talk.js --bundle --format=esm --outfile=../../app/static/ride-talk.js",
     "start": "node --env-file=.env server.js"
   },
   "dependencies": {
