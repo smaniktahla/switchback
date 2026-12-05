@@ -12,6 +12,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -73,6 +74,33 @@ def test_years_riding_validates_and_is_public_tier(rt):
     st, v = r["carol"].get(f"/api/rt/riders/{ids['alice']}")
     assert st == 200 and v["years_riding"] == 12
 
+
+def test_start_year_derives_experience_and_shares_only_the_metric(rt):
+    _, riders, ids = rt
+    rider, viewer = riders["bob"], riders["carol"]
+    profile_url = f"/api/rt/riders/{ids['bob']}"
+    current_year = time.gmtime().tm_year
+    for year in (current_year + 1, 1899, "2010", True):
+        assert rider.post("/api/rt/profile", {"riding_start_year": year})[0] == 400
+
+    year = current_year - 8
+    status, own = rider.post("/api/rt/profile", {"riding_start_year": year, "discoverable": True})
+    assert status == 200
+    assert own["riding_start_year"] == year
+    assert own["years_riding"] == 8
+    assert own["show_years_riding"] is False
+    _, other = viewer.get(profile_url)
+    assert "years_riding" not in other and "riding_start_year" not in other
+
+    assert rider.post("/api/rt/profile", {"show_years_riding": True})[0] == 200
+    _, other = viewer.get(profile_url)
+    assert other["years_riding"] == 8
+    assert "riding_start_year" not in other
+
+    assert rider.post("/api/rt/profile", {"show_years_riding": False})[0] == 200
+    assert "years_riding" not in viewer.get(profile_url)[1]
+    status, own = rider.post("/api/rt/profile", {"riding_start_year": None})
+    assert status == 200 and own["years_riding"] is None
 
 def test_gender_is_private_unless_granted_to_a_buddy(rt):
     m, r, ids = rt
