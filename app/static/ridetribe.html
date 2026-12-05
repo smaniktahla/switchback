@@ -39,7 +39,7 @@ label{color:var(--mut);font-size:.85rem}.row{display:flex;gap:.5rem;align-items:
 .hide{display:none}
 </style></head><body>
 <header><b>RideTribe</b><small class="mut">on Switchback</small><span id="who"></span></header>
-<nav id="tabs" hidden><button data-t="ride" id="ridetab" hidden>Ride</button><button data-t="rides" class="p">Rides</button><button data-t="open">Open rides</button><button data-t="tribe">Tribe</button><button data-t="discover">Discover</button><button data-t="profile">Me</button></nav>
+<nav id="tabs" hidden><button data-t="ride" id="ridetab" hidden>Let's Ride</button><button data-t="rides" class="p">Planned</button><button data-t="open">Open rides</button><button data-t="tribe">Tribe</button><button data-t="discover">Discover</button><button data-t="profile">Me</button></nav>
 <main id="main"></main>
 <script src="/static/vendor/leaflet.js"></script>
 <script>
@@ -276,7 +276,7 @@ async function tribe() {
 
 async function rides() {
   const d = await api("/api/rt/rides"); const m = $("#main");
-  m.innerHTML = `<div class="row"><button class="p" id="new" style="flex:0 0 auto">New ride</button><h3>Rides</h3></div>` +
+  m.innerHTML = `<div class="row"><button class="p" id="new" style="flex:0 0 auto">New ride</button><h3>Planned</h3></div>` +
     (d.rides.length ? d.rides.map(r => `<div class="card" data-r="${r.id}" style="cursor:pointer"><b>${esc(r.title)}</b> <span class="pill">${esc(r.ride_type)}</span>
       <span class="mut">${esc(r.ride_date)}</span><div class="mut">${r.organizer === ME.id ? "You organize" : "Your RSVP: " + esc(r.rsvp)}</div>
       ${r.organizer === ME.id ? `<div class="row"><button data-edit="${r.id}" style="flex:0 0 auto">Edit</button><button data-del="${r.id}" style="flex:0 0 auto">Delete</button></div>` : ""}</div>`).join("") : `<p class="mut">No rides yet.</p>`);
