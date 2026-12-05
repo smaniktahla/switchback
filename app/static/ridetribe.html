@@ -30,7 +30,11 @@ label{color:var(--mut);font-size:.85rem}.row{display:flex;gap:.5rem;align-items:
 .navbanner{background:#0b0e11;border-radius:10px;font-size:1.3rem;font-weight:700;text-align:center;padding:.8rem;margin-bottom:.5rem}
 .navbanner small{display:block;font-size:.95rem;color:var(--mut);font-weight:400;margin-top:.25rem}
 .navresume{display:block;width:100%;font-size:1.4rem;font-weight:700;padding:1.1rem;border-radius:12px;margin-bottom:.5rem}
-#navmap{height:60vh;min-height:320px;border-radius:10px}
+.navresume[hidden]{display:none}   /* a plain class selector alone beats the UA stylesheet's own [hidden] rule */
+#navmap{height:60vh;min-height:320px;border-radius:10px;position:relative;overflow:hidden}
+/* Heading-up rotation: #navmapinner holds the actual Leaflet map, oversized and centered so that rotating it
+   (CSS transform, not a Leaflet-level change) never exposes blank corners past #navmap's own visible edges. */
+#navmapinner{position:absolute;width:250%;height:250%;left:-75%;top:-75%;transform-origin:50% 50%}
 .navstep{display:flex;gap:.7rem;align-items:center;padding:.9rem .5rem;border-bottom:1px solid #333b45;font-size:1.05rem}
 .navstep.now{background:#23304a;border-radius:8px;border-bottom-color:transparent}
 .navstep .ic{font-size:1.3rem;flex:0 0 1.6rem;text-align:center}
@@ -747,6 +751,14 @@ function haversineKm(a, b) {   // a, b are [lon, lat]
   const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a[1])) * Math.cos(rad(b[1])) * Math.sin(dLon / 2) ** 2;
   return 2 * R * Math.asin(Math.sqrt(h));
 }
+// Degrees clockwise from true north, a -> b (great-circle initial bearing). Used only as a fallback for
+// devices/browsers that don't report GPS heading directly (Position.coords.heading).
+function bearingDeg(a, b) {
+  const rad = d => d * Math.PI / 180, deg = r => (r * 180 / Math.PI + 360) % 360;
+  const y = Math.sin(rad(b[0] - a[0])) * Math.cos(rad(b[1]));
+  const x = Math.cos(rad(a[1])) * Math.sin(rad(b[1])) - Math.sin(rad(a[1])) * Math.cos(rad(b[1])) * Math.cos(rad(b[0] - a[0]));
+  return deg(Math.atan2(y, x));
+}
 function nearestStep(steps, here) {
   let best = 0, bestKm = Infinity;
   steps.forEach((s, i) => s.points.forEach(p => { const d = haversineKm(p, here); if (d < bestKm) { bestKm = d; best = i; } }));
@@ -810,10 +822,17 @@ function updateNavBanner(steps, here) {
   return index;
 }
 let NAV_FOLLOW = true;   // auto-pan to keep the rider in view; a manual drag turns it off until Recenter
+// Heading-up rotation lives on #navmapinner's own CSS transform, never touching Leaflet's internal panes (it
+// manages its own transforms on elements further inside), so the two never fight each other.
+function rotateNavMap(heading) {
+  const inner = document.getElementById("navmapinner");
+  if (inner) inner.style.transform = heading == null ? "" : `rotate(${-heading}deg)`;
+}
 function initNavMap(steps, r) {
   if (NAV_MAP) { NAV_MAP.remove(); NAV_MAP = null; }
-  NAV_MAP = L.map("navmap"); L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom: 18, attribution: "© OpenStreetMap contributors"}).addTo(NAV_MAP);
-  NAV_MAP.on("dragstart", () => { NAV_FOLLOW = false; if ($("#navresume")) $("#navresume").hidden = false; });
+  NAV_MAP = L.map("navmapinner"); L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom: 18, attribution: "© OpenStreetMap contributors"}).addTo(NAV_MAP);
+  rotateNavMap(null);   // a fresh map (including after Recenter's full-route fit) always starts north-up
+  NAV_MAP.on("dragstart", () => { NAV_FOLLOW = false; rotateNavMap(null); if ($("#navresume")) $("#navresume").hidden = false; });
   const ll = pts => pts.map(p => [p[1], p[0]]);
   const lines = steps.map(s => L.polyline(ll(s.points), {
     color: s.road ? "#ff8a3d" : "#4cc38a", weight: s.road ? 5 : 4, dashArray: s.road ? null : "6 6",
@@ -821,12 +840,12 @@ function initNavMap(steps, r) {
   L.circleMarker([r.meetup.point[1], r.meetup.point[0]], {radius: 8, color: "#111", fillColor: "#ff8a3d", fillOpacity: 1, weight: 3}).addTo(NAV_MAP).bindTooltip(esc(r.meetup.label));
   const b = lines[0].getBounds(); lines.forEach(l => b.extend(l.getBounds())); NAV_MAP.fitBounds(b, {padding: [20, 20]});
   let youMarker = null;
-  return here => {
+  return (here, heading) => {
     if (!here) return;
     if (youMarker) youMarker.setLatLng([here[1], here[0]]); else youMarker = L.circleMarker([here[1], here[0]], {radius: 9, color: "#111", fillColor: "#3da9ff", fillOpacity: 1, weight: 3}).addTo(NAV_MAP);
     // Keep the current zoom level (unlike Recenter, which re-fits the whole route) -- a continuous follow,
     // not a jarring zoom-out every GPS tick. Stops the moment the rider pans the map themselves.
-    if (NAV_FOLLOW) NAV_MAP.panTo([here[1], here[0]], {animate: true, duration: 0.5});
+    if (NAV_FOLLOW) { NAV_MAP.panTo([here[1], here[0]], {animate: true, duration: 0.5}); rotateNavMap(heading); }
   };
 }
 async function renderNav(el, id) {
@@ -838,27 +857,33 @@ async function renderNav(el, id) {
     <div class="navtop"><button class="p navbig" id="navrecenter">Recenter</button><button class="navbig" id="navtoggle">${NAV_VIEW === "map" ? "Steps" : "Map"}</button></div>
     <button class="p navresume" id="navresume" hidden>▶ Resume turn-by-turn</button>
     <div id="navbanner" class="navbanner">Getting your location…<small>Steps and map still work without it.</small></div>
-    <div id="navmap" class="${NAV_VIEW === "map" ? "" : "hide"}"></div>
+    <div id="navmap" class="${NAV_VIEW === "map" ? "" : "hide"}"><div id="navmapinner"></div></div>
     <div id="navsteps" class="${NAV_VIEW === "steps" ? "" : "hide"}"></div>`;
   renderNavSteps($("#navsteps"), steps, -1);
   NAV_FOLLOW = true;
   let placeYou = initNavMap(steps, r);
-  let lastHere = null;
-  $("#navrecenter").onclick = () => { NAV_FOLLOW = true; $("#navresume").hidden = true; if (NAV_MAP) placeYou = initNavMap(steps, r); if (lastHere) placeYou(lastHere); };
+  let lastHere = null, lastHeading = null;
+  $("#navrecenter").onclick = () => { NAV_FOLLOW = true; $("#navresume").hidden = true; if (NAV_MAP) placeYou = initNavMap(steps, r); if (lastHere) placeYou(lastHere, lastHeading); };
   $("#navtoggle").onclick = () => { NAV_VIEW = NAV_VIEW === "map" ? "steps" : "map"; renderNav(el, id); };
   // A manual drag disengages auto-follow (see initNavMap's dragstart handler); this is the big, glove-friendly
   // way back in -- snap straight to the rider's own position at a reasonably close zoom, not Recenter's full
   // zoomed-out route fit, since by now they've already seen the plan and just want to keep riding.
   $("#navresume").onclick = () => {
     NAV_FOLLOW = true; $("#navresume").hidden = true;
-    if (lastHere && NAV_MAP) NAV_MAP.setView([lastHere[1], lastHere[0]], Math.max(NAV_MAP.getZoom(), 15));
+    if (lastHere && NAV_MAP) { NAV_MAP.setView([lastHere[1], lastHere[0]], Math.max(NAV_MAP.getZoom(), 15)); rotateNavMap(lastHeading); }
   };
   if (!navigator.geolocation) { $("#navbanner").innerHTML = `No location on this device.<small>Steps and map still work without it.</small>`; return; }
   NAV_WATCH = navigator.geolocation.watchPosition(pos => {
-    lastHere = [+pos.coords.longitude.toFixed(5), +pos.coords.latitude.toFixed(5)];
+    const here = [+pos.coords.longitude.toFixed(5), +pos.coords.latitude.toFixed(5)];
+    // Prefer the device's own reported heading (most phones/browsers fill this in while moving); fall back to
+    // the bearing between the last two fixes when it's missing, ignoring GPS jitter while basically stationary.
+    let heading = (pos.coords.heading != null && !isNaN(pos.coords.heading)) ? pos.coords.heading : null;
+    if (heading == null && lastHere && haversineKm(lastHere, here) > 0.01) heading = bearingDeg(lastHere, here);
+    if (heading != null) lastHeading = heading;
+    lastHere = here;
     const current = updateNavBanner(steps, lastHere);
     renderNavSteps($("#navsteps"), steps, current);
-    placeYou(lastHere);
+    placeYou(lastHere, lastHeading);
   }, e => {
     const msg = e.code === e.PERMISSION_DENIED ? "Location blocked — allow it for this site in your browser/phone settings."
       : e.code === e.TIMEOUT ? "Still waiting for a GPS fix…" : "Location unavailable right now.";
