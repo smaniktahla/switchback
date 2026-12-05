@@ -589,6 +589,8 @@ def rt_get(h, path, qs):
         # edit form reachable even for a ride whose route currently fails to compute, e.g. a waypoint GraphHopper
         # can't route to -- otherwise there'd be no way to load the form and fix it).
         return RT.ride_view(u["id"], int(parts[1]), with_route=qs.get("route") != "0")
+    if len(parts) == 3 and parts[0] == "rides" and parts[2] == "live":
+        return RT.live_riders(u["id"], int(parts[1]))
     if len(parts) == 3 and parts[0] == "rides" and parts[2] == "equipment":
         return RT.equipment_view(u["id"], int(parts[1]))
     if len(parts) == 3 and parts[0] == "rides" and parts[2] == "requests":
@@ -607,6 +609,9 @@ def rt_get(h, path, qs):
 
 def rt_post(h, p, req, u):
     me = u["id"]
+    parts = p.split("/")[3:]
+    if len(parts) == 3 and parts[0] == "rides" and parts[2] == "live":
+        return RT.update_live_fix(me, int(parts[1]), req)
     if p == "/api/rt/talk":
         return VOICE.join(me, req.get("ride"))
     if p == "/api/rt/report":
@@ -751,6 +756,7 @@ def _departure_notify_loop():
     while True:
         _time.sleep(60)
         try:
+            RT.prune_live_fixes()
             RT.check_departure_notifications()
         except Exception as e:
             print(f"departure-notify loop error: {e}", flush=True)

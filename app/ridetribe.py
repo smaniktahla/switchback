@@ -23,6 +23,7 @@ import io
 import json
 import math
 import time
+from datetime import datetime
 
 from PIL import Image
 
@@ -63,6 +64,9 @@ MAX_STOPS = 16   # pairs take two slots each, so this is a bit higher than the o
 DEFAULT_DEPARTURE_BUFFER_MIN = 10   # "leave your own travel time, plus this much to spare" -- a rider's own default, editable
 MIN_DEPARTURE_BUFFER_MIN, MAX_DEPARTURE_BUFFER_MIN = 0, 180
 DEPARTURE_NOTIFY_LOOKAHEAD_SECS = 24 * 3600   # how far into the future the scheduler bothers looking for rides at all
+LIVE_FIX_TTL = 90
+LIVE_FIX_INTERVAL = 8
+LIVE_ETA_INTERVAL = 60
 MAX_SUGGESTIONS = 20
 MAX_SUGGESTION_LABEL = 60
 
@@ -216,6 +220,7 @@ class PushSubscriptionGone(Exception):
 
 class Tribe:
     def __init__(self, store, build, gh_route, gpx, candidates, send_push=None, coverage=COVERAGE):
+        self.live_fixes = {}
         self.coverage = coverage
         self.s, self.build, self.gh_route, self.gpx, self.cands, self.send_push = store, build, gh_route, gpx, candidates, send_push
         store.db.executescript("""
@@ -821,6 +826,7 @@ class Tribe:
             self.s.x("DELETE FROM rt_departure_notify WHERE ride_id=?", rid)
             self.s.x("DELETE FROM rt_attendees WHERE ride_id=?", rid)
             self.s.x("DELETE FROM rt_rides WHERE id=?", rid)
+            self.live_fixes = {key: fix for key, fix in self.live_fixes.items() if key[0] != rid}
         return {"ok": True}
 
     def guidelines_view(self, viewer, rid):
@@ -863,11 +869,13 @@ class Tribe:
         self._ride(uid, rid)
         if answer not in ("yes", "maybe", "no"):
             raise ApiError(400, "RSVP is yes, maybe or no.")
-        self.s.x("UPDATE rt_attendees SET rsvp=?, updated=? WHERE ride_id=? AND user_id=?", answer, int(time.time()), rid, uid)
-        if answer != "yes":
-            # No longer a confirmed rider -- no "time to go" reminder is owed for this ride anymore. If they
-            # RSVP yes again later, the scheduler just recomputes it fresh next tick.
-            self.s.x("DELETE FROM rt_departure_notify WHERE ride_id=? AND user_id=?", rid, uid)
+        with self.s.lock:
+            self.s.x("UPDATE rt_attendees SET rsvp=?, updated=? WHERE ride_id=? AND user_id=?", answer, int(time.time()), rid, uid)
+            if answer != "yes":
+                # No longer a confirmed rider -- no "time to go" reminder is owed for this ride anymore. If they
+                # RSVP yes again later, the scheduler just recomputes it fresh next tick.
+                self.s.x("DELETE FROM rt_departure_notify WHERE ride_id=? AND user_id=?", rid, uid)
+                self.live_fixes.pop((rid, uid), None)
         return {"ok": True}
 
     # ---------------------------------------------------------------- open rides: discovery, join, approval
@@ -951,6 +959,78 @@ class Tribe:
         with self.s.lock:
             self._organizer_ride(viewer, rid)
             self.s.x("DELETE FROM rt_ride_requests WHERE ride_id=? AND user_id=?", rid, user_id)
+        return {"ok": True}
+
+    def prune_live_fixes(self):
+        with self.s.lock:
+            now = time.monotonic()
+            self.live_fixes = {key: fix for key, fix in self.live_fixes.items()
+                               if now - fix["updated"] < LIVE_FIX_TTL}
+
+    def _live_ride(self, uid, rid):
+        ride = self._ride(uid, rid)
+        if ride["ride_date"] == datetime.now().date().isoformat():
+            organizer = self.s.user(ride["organizer"])
+            if organizer and not organizer["disabled"] and not self.blocked(uid, ride["organizer"]):
+                riders = [r for r in self._visible_attendees(uid, rid)
+                          if r["user_id"] == ride["organizer"] or r["rsvp"] == "yes"]
+                if any(r["user_id"] == uid for r in riders):
+                    return ride, riders
+        raise ApiError(404, "Live locations are available on ride day to confirmed riders.")
+
+    def live_riders(self, uid, rid):
+        with self.s.lock:
+            ride, riders = self._live_ride(uid, rid)
+            self.prune_live_fixes()
+            meetup = json.loads(ride["meetup"])
+            positions = []
+            for rider in riders:
+                fix = self.live_fixes.get((rid, rider["user_id"]))
+                if fix and not self.blocked(rider["user_id"], ride["organizer"]):
+                    positions.append({"id": rider["user_id"], "name": rider["display_name"],
+                                      "point": fix["point"], "eta": fix["eta"] if fix["target"] == meetup["point"] else None})
+            return {"riders": positions, "meetup": meetup["label"]}
+
+    def update_live_fix(self, uid, rid, req):
+        key = (rid, uid)
+        session = req.get("session")
+        if not isinstance(session, str) or len(session) != 36:
+            raise ApiError(400, "Invalid sharing session.")
+        with self.s.lock:
+            self.prune_live_fixes()
+            fix = self.live_fixes.get(key)
+            if req.get("stop") is True:
+                if fix and fix["session"] == session:
+                    self.live_fixes.pop(key)
+                return {"ok": True}
+            ride, _ = self._live_ride(uid, rid)
+            point = req.get("point")
+            if not isinstance(point, list) or len(point) != 2 or any(type(v) not in (int, float) for v in point):
+                raise ApiError(400, "Your location must be [lon, lat].")
+            point = _pt(point, "Your location")
+            now = time.monotonic()
+            if fix and now - fix["updated"] < LIVE_FIX_INTERVAL:
+                return {"ok": True}
+            target = json.loads(ride["meetup"])["point"]
+            if not fix or fix["target"] != target:
+                fix = {"eta": None, "target": target, "eta_checked": None}
+                self.live_fixes[key] = fix
+            fix.update(session=session, point=point, updated=now)
+            if fix["eta_checked"] is not None and now - fix["eta_checked"] < LIVE_ETA_INTERVAL:
+                return {"ok": True}
+            fix["eta_checked"] = now
+
+        # Routing can be slow. Publish the GPS fix first and release the store lock before calling GraphHopper.
+        sampled_at = time.time()
+        eta = None
+        try:
+            _, _, seconds, _ = self.gh_route(point, target, "car")
+            eta = round(sampled_at + seconds)
+        except RuntimeError:
+            pass
+        with self.s.lock:
+            if self.live_fixes.get(key) is fix and fix["eta_checked"] == now:
+                fix["eta"] = eta
         return {"ok": True}
 
     def catchup(self, uid, rid, point):
