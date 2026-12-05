@@ -29,6 +29,7 @@ label{color:var(--mut);font-size:.85rem}.row{display:flex;gap:.5rem;align-items:
 .navbig{flex:1;font-size:1.25rem;padding:1rem;border-radius:12px}
 .navbanner{background:#0b0e11;border-radius:10px;font-size:1.3rem;font-weight:700;text-align:center;padding:.8rem;margin-bottom:.5rem}
 .navbanner small{display:block;font-size:.95rem;color:var(--mut);font-weight:400;margin-top:.25rem}
+.navresume{display:block;width:100%;font-size:1.4rem;font-weight:700;padding:1.1rem;border-radius:12px;margin-bottom:.5rem}
 #navmap{height:60vh;min-height:320px;border-radius:10px}
 .navstep{display:flex;gap:.7rem;align-items:center;padding:.9rem .5rem;border-bottom:1px solid #333b45;font-size:1.05rem}
 .navstep.now{background:#23304a;border-radius:8px;border-bottom-color:transparent}
@@ -812,7 +813,7 @@ let NAV_FOLLOW = true;   // auto-pan to keep the rider in view; a manual drag tu
 function initNavMap(steps, r) {
   if (NAV_MAP) { NAV_MAP.remove(); NAV_MAP = null; }
   NAV_MAP = L.map("navmap"); L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom: 18, attribution: "© OpenStreetMap contributors"}).addTo(NAV_MAP);
-  NAV_MAP.on("dragstart", () => { NAV_FOLLOW = false; });
+  NAV_MAP.on("dragstart", () => { NAV_FOLLOW = false; if ($("#navresume")) $("#navresume").hidden = false; });
   const ll = pts => pts.map(p => [p[1], p[0]]);
   const lines = steps.map(s => L.polyline(ll(s.points), {
     color: s.road ? "#ff8a3d" : "#4cc38a", weight: s.road ? 5 : 4, dashArray: s.road ? null : "6 6",
@@ -835,6 +836,7 @@ async function renderNav(el, id) {
   const steps = buildNavSteps(r);
   el.innerHTML = `
     <div class="navtop"><button class="p navbig" id="navrecenter">Recenter</button><button class="navbig" id="navtoggle">${NAV_VIEW === "map" ? "Steps" : "Map"}</button></div>
+    <button class="p navresume" id="navresume" hidden>▶ Resume turn-by-turn</button>
     <div id="navbanner" class="navbanner">Getting your location…<small>Steps and map still work without it.</small></div>
     <div id="navmap" class="${NAV_VIEW === "map" ? "" : "hide"}"></div>
     <div id="navsteps" class="${NAV_VIEW === "steps" ? "" : "hide"}"></div>`;
@@ -842,8 +844,15 @@ async function renderNav(el, id) {
   NAV_FOLLOW = true;
   let placeYou = initNavMap(steps, r);
   let lastHere = null;
-  $("#navrecenter").onclick = () => { NAV_FOLLOW = true; if (NAV_MAP) placeYou = initNavMap(steps, r); if (lastHere) placeYou(lastHere); };
+  $("#navrecenter").onclick = () => { NAV_FOLLOW = true; $("#navresume").hidden = true; if (NAV_MAP) placeYou = initNavMap(steps, r); if (lastHere) placeYou(lastHere); };
   $("#navtoggle").onclick = () => { NAV_VIEW = NAV_VIEW === "map" ? "steps" : "map"; renderNav(el, id); };
+  // A manual drag disengages auto-follow (see initNavMap's dragstart handler); this is the big, glove-friendly
+  // way back in -- snap straight to the rider's own position at a reasonably close zoom, not Recenter's full
+  // zoomed-out route fit, since by now they've already seen the plan and just want to keep riding.
+  $("#navresume").onclick = () => {
+    NAV_FOLLOW = true; $("#navresume").hidden = true;
+    if (lastHere && NAV_MAP) NAV_MAP.setView([lastHere[1], lastHere[0]], Math.max(NAV_MAP.getZoom(), 15));
+  };
   if (!navigator.geolocation) { $("#navbanner").innerHTML = `No location on this device.<small>Steps and map still work without it.</small>`; return; }
   NAV_WATCH = navigator.geolocation.watchPosition(pos => {
     lastHere = [+pos.coords.longitude.toFixed(5), +pos.coords.latitude.toFixed(5)];
