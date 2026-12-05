@@ -384,6 +384,7 @@ async function geocode(q) {
 // or an existing same-origin image URL (re-cropping an avatar already on the server); either way nothing here
 // ever leaves the browser until "Save" is pressed.
 function openAvatarCropper(src) {
+  if ($("#avcropcard")) return Promise.resolve(null);
   const VIEW = 240;
   return new Promise(resolve => {
     const card = document.createElement("div"); card.className = "card"; card.id = "avcropcard";
