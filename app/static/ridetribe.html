@@ -52,13 +52,142 @@ label{color:var(--mut);font-size:.85rem}.row{display:flex;gap:.5rem;align-items:
 #welcome label:has(input[type=checkbox]){padding:.35rem 0}
 #welcome input[type=checkbox]{width:auto;margin-right:.4rem}
 .hide{display:none}
+body{padding-bottom:calc(3.75rem + env(safe-area-inset-bottom))}
+#helpbar{position:fixed;inset:auto 0 0;z-index:10;background:#0b0e11;border-top:1px solid #333b45;
+  padding:.35rem max(.8rem,env(safe-area-inset-right)) calc(.35rem + env(safe-area-inset-bottom));text-align:right}
+#helpbar button{min-height:44px}
+#helpguide{position:fixed;inset:auto 0 0;margin:0 auto;width:min(100%,34rem);max-width:100%;
+  max-height:min(80dvh,36rem);overflow:auto;border:1px solid #333b45;border-radius:14px 14px 0 0;
+  background:var(--card);color:var(--fg);padding:1rem 1rem calc(1rem + env(safe-area-inset-bottom))}
+#helpguide::backdrop{background:#0009}
+#helpheading{display:flex;align-items:center;justify-content:space-between;gap:.5rem}
+#helpheading h2{margin:0}
+#helpcontent ul{list-style:none;margin:1rem 0;padding:0;display:grid;gap:.4rem}
+#helpcontent li button{width:100%;text-align:left}
+#reportform img{display:block;max-width:100%;max-height:12rem;margin:.5rem 0}
+#reportform textarea{display:block;width:100%;min-height:6rem;margin:.3rem 0 .7rem}
 </style></head><body>
 <header><b>RideTribe</b><small class="mut">on Switchback</small><span id="who"></span></header>
 <nav id="tabs" hidden><button data-t="ride" id="ridetab" hidden>Let's Ride</button><button data-t="rides" class="p">Planned</button><button data-t="open">Open rides</button><button data-t="tribe">Tribe</button><button data-t="discover">Discover</button><button data-t="profile">Me</button></nav>
 <main id="main"></main>
+<footer id="helpbar"><button type="button" id="helpopen" aria-haspopup="dialog" aria-controls="helpguide">Help</button></footer>
+<dialog id="helpguide" aria-labelledby="helptitle">
+  <div id="helpheading">
+    <h2 id="helptitle"></h2>
+    <form method="dialog"><button type="submit" autofocus>Close</button></form>
+  </div>
+  <div id="helpcontent"></div>
+  <button type="button" id="helptopics">All help topics</button>
+  <button type="button" id="reportopen" hidden>Report a problem</button>
+  <form id="reportform" hidden>
+    <label for="reportnote">What happened?</label>
+    <textarea id="reportnote" maxlength="2000" required></textarea>
+    <label for="reportfile">Screenshot (optional)</label>
+    <input type="file" id="reportfile" accept="image/png,image/jpeg,image/webp">
+    <div id="reportpreview" hidden>
+      <img id="reportimage" alt="Screenshot to send with your report">
+      <button type="button" id="reportremove">Remove screenshot</button>
+    </div>
+    <p class="mut">Check your screenshot for private details before sending it to the development inbox.</p>
+    <button class="p" type="submit">Send report</button>
+    <button type="button" id="reportback">Back to Help</button>
+    <div id="reportstatus" role="status"></div>
+  </form>
+</dialog>
 <script src="/static/vendor/leaflet.js"></script>
 <script>
 const $ = s => document.querySelector(s), esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const HELP_TOPICS = {
+  login: ["Sign-in and invites", "Sign in with your RideTribe username and password. If you received a buddy invite, open the invite link to create your account and connect with the inviter."],
+  profile: ["Profile and privacy", "Open Me to edit your display name, photo, ride preferences, and home. Use the discoverability setting to control whether riders can find you through Discover. Review sharing grants under Tribe before sharing private details."],
+  reminders: ["Ride reminders", "In Me, set your home and enable ride reminders on this device. Allow notifications in your browser. Set a departure time for the ride and RSVP Yes to receive a reminder based on your travel time and buffer. On iPhone, add RideTribe to your Home Screen and enable reminders from there."],
+  rides: ["Planned rides and RSVP", "Open a ride from Planned to see its route and RSVP. Choose Yes to confirm, Maybe if you're unsure, or No to decline. Use the group GPX for the shared route or My GPX to include your own approach and return."],
+  plan: ["Plan a ride", "Choose a ride type and date, set a meetup, and add any stops or a destination. Preview the route before saving. Set a departure time if you want confirmed riders to get leave-by estimates and reminders."],
+  open: ["Open rides", "Browse rides with places available. Use Join or Request to join, depending on whether the organizer requires approval."],
+  tribe: ["Buddies and sharing", "Use Tribe to review buddy requests and manage who can see details you share. Review or revoke sharing for each buddy here."],
+  discover: ["Find riders", "Search for discoverable riders by name or filter by riding style and bike category. Send a buddy request from a rider's card."],
+  navigation: ["Navigation", "Open Let's Ride on ride day to see the route and directions. Allow location access to show your position and follow your progress. Set up navigation while stopped."],
+};
+let helpTopic = "login";
+const helpDialog = $("#helpguide");
+const helpContent = $("#helpcontent");
+function renderHelp(topic) {
+  $("#reportform").hidden = true;
+  $("#reportopen").hidden = !ME;
+  helpContent.hidden = false;
+  const index = topic === null;
+  $("#helptitle").textContent = index ? "All help topics" : HELP_TOPICS[topic][0];
+  $("#helptopics").hidden = index;
+  helpContent.innerHTML = index
+    ? `<ul>${Object.entries(HELP_TOPICS).map(([key, [title]]) => `<li><button type="button" data-help="${key}">${esc(title)}</button></li>`).join("")}</ul>`
+    : `<p>${esc(HELP_TOPICS[topic][1])}</p>`;
+}
+$("#helpopen").onclick = () => { renderHelp(helpTopic); helpDialog.showModal(); };
+$("#helptopics").onclick = () => { renderHelp(null); helpContent.querySelector("button").focus(); };
+helpContent.onclick = e => {
+  const topic = e.target.dataset.help;
+  if (!topic) return;
+  renderHelp(topic);
+  $("#helptopics").focus();
+};
+helpDialog.onclose = () => $("#helpopen").focus();
+
+const reportForm = $("#reportform");
+const reportFile = $("#reportfile");
+const reportImage = $("#reportimage");
+const reportStatus = $("#reportstatus");
+let reportPreviewUrl;
+function clearReportScreenshot() {
+  if (reportPreviewUrl) URL.revokeObjectURL(reportPreviewUrl);
+  reportPreviewUrl = null;
+  reportFile.value = "";
+  reportImage.removeAttribute("src");
+  $("#reportpreview").hidden = true;
+}
+reportFile.onchange = () => {
+  const file = reportFile.files[0];
+  if (reportPreviewUrl) URL.revokeObjectURL(reportPreviewUrl);
+  reportPreviewUrl = file ? URL.createObjectURL(file) : null;
+  $("#reportpreview").hidden = !file;
+  if (file) reportImage.src = reportPreviewUrl;
+  else reportImage.removeAttribute("src");
+};
+$("#reportremove").onclick = clearReportScreenshot;
+$("#reportopen").onclick = () => {
+  $("#helptitle").textContent = "Report a problem";
+  $("#helptopics").hidden = true;
+  $("#reportopen").hidden = true;
+  helpContent.hidden = true;
+  reportForm.hidden = false;
+  $("#reportnote").focus();
+};
+$("#reportback").onclick = () => { renderHelp(helpTopic); $("#reportopen").focus(); };
+reportForm.onsubmit = async e => {
+  e.preventDefault();
+  const controls = [...reportForm.elements];
+  controls.forEach(control => { control.disabled = true; });
+  try {
+    const body = {note: $("#reportnote").value, screen: helpTopic};
+    const file = reportFile.files[0];
+    if (file) {
+      if (file.size > 1350000) throw new Error("Choose a screenshot under 1.35 MB.");
+      body.screenshot = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result.split(",", 2)[1]);
+        reader.onerror = () => reject(new Error("Could not read the screenshot."));
+        reader.readAsDataURL(file);
+      });
+    }
+    await api("/api/rt/report", body);
+    reportForm.reset();
+    clearReportScreenshot();
+    flash(reportStatus, "Report sent.", true);
+  } catch (error) {
+    flash(reportStatus, error.message);
+  } finally {
+    controls.forEach(control => { control.disabled = false; });
+  }
+};
 async function api(path, body, method = body === undefined ? "GET" : "POST") {
   const o = method === "GET" ? {cache: "no-store"} : {method, headers: {"Content-Type": "application/json", "X-Requested-With": "switchback"}, body: JSON.stringify(body)};
   const r = await fetch(path, o); const j = await r.json().catch(() => ({}));
@@ -216,6 +345,7 @@ async function todaysRides() {
 }
 async function refreshRideTabVisibility() { $("#ridetab").hidden = (await todaysRides()).length === 0; }
 function login(st) {
+  helpTopic = "login";
   const tok = new URLSearchParams(location.search).get("invite");
   $("#main").innerHTML = `<div class="card"><h3>${tok ? "Join your friend on RideTribe" : "Sign in"}</h3>
     <label>Username</label><input id="u" autocomplete="username"><label>Password (12+ characters)</label><input id="pw" type="password" autocomplete="current-password">
@@ -246,6 +376,7 @@ function riderCard(v, actions = "") {
 }
 
 async function profile() {
+  helpTopic = "profile";
   ME = await api("/api/rt/me"); const m = $("#main");
   const chip = (list, sel, key) => list.map(x => `<button data-${key}="${x}" class="${sel.includes(x) ? "on" : ""}">${x}</button>`).join("");
   const shown = km => km == null ? "" : Math.round(toU(km));
@@ -369,6 +500,7 @@ async function profile() {
 }
 
 async function discover() {
+  helpTopic = "discover";
   const m = $("#main");
   m.innerHTML = `<div class="card"><input id="q" placeholder="Search name or username"><div class="row"><select id="fs"><option value="">any style</option>${META.styles.map(s => `<option>${s}</option>`).join("")}</select>
     <select id="fc"><option value="">any bike</option>${META.bike_categories.map(s => `<option>${s}</option>`).join("")}</select></div></div><div id="res"></div>`;
@@ -380,6 +512,7 @@ async function discover() {
 }
 
 async function tribe() {
+  helpTopic = "tribe";
   const d = await api("/api/rt/buddies"); const m = $("#main");
   const grants = ME.grants_given || [];
   const has = (id, f) => grants.some(g => g.grantee === id && g.field === f);
@@ -396,6 +529,7 @@ async function tribe() {
 }
 
 async function rides() {
+  helpTopic = "rides";
   const d = await api("/api/rt/rides"); const m = $("#main");
   m.innerHTML = `<div class="row"><button class="p" id="new" style="flex:0 0 auto">New ride</button><h3>Planned</h3></div>` +
     (d.rides.length ? d.rides.map(r => `<div class="card" data-r="${r.id}" style="cursor:pointer"><b>${esc(r.title)}</b> <span class="pill">${esc(r.ride_type)}</span>
@@ -424,6 +558,7 @@ async function deleteRide(id, title, onDone) {
 function slotsLabel(slots) { return slots.max == null ? `${slots.filled} riding` : `${slots.filled}/${slots.max} riders`; }
 
 async function openRides() {
+  helpTopic = "open";
   const d = await api("/api/rt/rides/open"); const m = $("#main");
   m.innerHTML = `<h3>Open rides</h3><p class="mut">Rides any registered rider can see and ask to join — not your buddies-only rides, and not visible to anyone who isn't signed in.</p>` +
     (d.rides.length ? d.rides.map(r => `<div class="card" data-r="${r.id}" style="cursor:pointer"><b>${esc(r.title)}</b> <span class="pill">${esc(r.ride_type)}</span>
@@ -526,6 +661,7 @@ function loadDraft() { try { return JSON.parse(localStorage.getItem(DRAFT_KEY) |
 function clearDraft() { try { localStorage.removeItem(DRAFT_KEY); } catch (e) {} }
 
 async function newRide(editId) {
+  helpTopic = "plan";
   const m = $("#main"); const rt = META.ride_types;
   let editing = null;
   if (editId) { try { editing = await api(`/api/rt/rides/${editId}?route=0`); } catch (e) { m.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; } }
@@ -1009,6 +1145,7 @@ async function renderNav(el, id) {
   }, {enableHighAccuracy: true, maximumAge: 5000, timeout: 15000});
 }
 async function rideTab() {
+  helpTopic = "navigation";
   const m = $("#main"); m.innerHTML = `<p class="mut">Loading…</p>`;
   const todays = await todaysRides();
   if (!todays.length) { m.innerHTML = `<p class="mut">No ride today.</p>`; return; }
@@ -1019,6 +1156,7 @@ async function rideTab() {
   await renderNav($("#navbody"), RIDE_SEL);
 }
 async function ride(id) {
+  helpTopic = "rides";
   const m = $("#main"); m.innerHTML = `<p class="mut">Loading ride…</p>`;
   let r; try { r = await api(`/api/rt/rides/${id}`); } catch (e) { m.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
   const mine = r.attendees.find(a => a.id === ME.id); const org = r.organizer === ME.id;
