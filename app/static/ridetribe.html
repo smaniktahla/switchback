@@ -751,6 +751,9 @@ function nearestStep(steps, here) {
   steps.forEach((s, i) => s.points.forEach(p => { const d = haversineKm(p, here); if (d < bestKm) { bestKm = d; best = i; } }));
   return {index: best, km: bestKm};
 }
+// Beyond this, "nearest step" is no longer a meaningful position on the route -- a wrong turn, a detour, or the
+// group splitting up -- so the banner says so instead of quietly pointing at whatever's closest regardless.
+const OFF_ROUTE_KM = 0.3;
 // GraphHopper's own sign codes for a maneuver -> an arrow glyph. Unrecognized/missing codes (e.g. the coarse
 // fallback steps below, which have no sign at all) get a plain "continue" arrow rather than nothing.
 function turnIcon(sign) {
@@ -794,14 +797,22 @@ function renderNavSteps(el, steps, current) {
 function updateNavBanner(steps, here) {
   const banner = $("#navbanner"); if (!banner) return;
   if (!here) { banner.innerHTML = `Getting your location…<small>Steps and map still work without it.</small>`; return steps.length ? 0 : -1; }
-  const {index} = nearestStep(steps, here);
+  const {index, km} = nearestStep(steps, here);
   const now = steps[index], next = steps[index + 1];
-  banner.innerHTML = `${esc(now.label)}<small>${next ? "Next: " + esc(next.label) + " · " + dist(next.km) : "Last leg"}</small>`;
+  if (km > OFF_ROUTE_KM) {
+    banner.innerHTML = `Off the planned route<small>${dist(km)} from the route — last known: ${esc(now.label)}</small>`;
+    return index;
+  }
+  // Live, not the step's own fixed length -- counts down as you actually approach the next turn.
+  const toNext = next ? haversineKm(here, next.points[0]) : null;
+  banner.innerHTML = `${esc(now.label)}<small>${next ? "Next: " + esc(next.label) + " · " + dist(toNext) : "Last leg"}</small>`;
   return index;
 }
+let NAV_FOLLOW = true;   // auto-pan to keep the rider in view; a manual drag turns it off until Recenter
 function initNavMap(steps, r) {
   if (NAV_MAP) { NAV_MAP.remove(); NAV_MAP = null; }
   NAV_MAP = L.map("navmap"); L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom: 18, attribution: "© OpenStreetMap contributors"}).addTo(NAV_MAP);
+  NAV_MAP.on("dragstart", () => { NAV_FOLLOW = false; });
   const ll = pts => pts.map(p => [p[1], p[0]]);
   const lines = steps.map(s => L.polyline(ll(s.points), {
     color: s.road ? "#ff8a3d" : "#4cc38a", weight: s.road ? 5 : 4, dashArray: s.road ? null : "6 6",
@@ -812,6 +823,9 @@ function initNavMap(steps, r) {
   return here => {
     if (!here) return;
     if (youMarker) youMarker.setLatLng([here[1], here[0]]); else youMarker = L.circleMarker([here[1], here[0]], {radius: 9, color: "#111", fillColor: "#3da9ff", fillOpacity: 1, weight: 3}).addTo(NAV_MAP);
+    // Keep the current zoom level (unlike Recenter, which re-fits the whole route) -- a continuous follow,
+    // not a jarring zoom-out every GPS tick. Stops the moment the rider pans the map themselves.
+    if (NAV_FOLLOW) NAV_MAP.panTo([here[1], here[0]], {animate: true, duration: 0.5});
   };
 }
 async function renderNav(el, id) {
@@ -825,9 +839,10 @@ async function renderNav(el, id) {
     <div id="navmap" class="${NAV_VIEW === "map" ? "" : "hide"}"></div>
     <div id="navsteps" class="${NAV_VIEW === "steps" ? "" : "hide"}"></div>`;
   renderNavSteps($("#navsteps"), steps, -1);
-  const placeYou = initNavMap(steps, r);
+  NAV_FOLLOW = true;
+  let placeYou = initNavMap(steps, r);
   let lastHere = null;
-  $("#navrecenter").onclick = () => { if (NAV_MAP) initNavMap(steps, r); if (lastHere) placeYou(lastHere); };
+  $("#navrecenter").onclick = () => { NAV_FOLLOW = true; if (NAV_MAP) placeYou = initNavMap(steps, r); if (lastHere) placeYou(lastHere); };
   $("#navtoggle").onclick = () => { NAV_VIEW = NAV_VIEW === "map" ? "steps" : "map"; renderNav(el, id); };
   if (!navigator.geolocation) { $("#navbanner").innerHTML = `No location on this device.<small>Steps and map still work without it.</small>`; return; }
   NAV_WATCH = navigator.geolocation.watchPosition(pos => {
@@ -835,8 +850,11 @@ async function renderNav(el, id) {
     const current = updateNavBanner(steps, lastHere);
     renderNavSteps($("#navsteps"), steps, current);
     placeYou(lastHere);
-  }, () => { $("#navbanner").innerHTML = `Location unavailable.<small>Steps and map still work without it.</small>`; },
-  {enableHighAccuracy: true, maximumAge: 5000, timeout: 15000});
+  }, e => {
+    const msg = e.code === e.PERMISSION_DENIED ? "Location blocked — allow it for this site in your browser/phone settings."
+      : e.code === e.TIMEOUT ? "Still waiting for a GPS fix…" : "Location unavailable right now.";
+    $("#navbanner").innerHTML = `${msg}<small>Steps and map still work without it.</small>`;
+  }, {enableHighAccuracy: true, maximumAge: 5000, timeout: 15000});
 }
 async function rideTab() {
   const m = $("#main"); m.innerHTML = `<p class="mut">Loading…</p>`;
