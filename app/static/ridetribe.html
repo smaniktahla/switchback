@@ -421,27 +421,7 @@ async function profile() {
   const shown = km => km == null ? "" : Math.round(toU(km));
   // an untouched field keeps its stored km, so switching units and saving never drifts the value
   const stored = (sel, km) => !$(sel).value ? null : +$(sel).value === shown(km) ? km : Math.round(fromU(+$(sel).value));
-  m.innerHTML = `<div class="card"><h3>Account</h3>
-    <form id="account-password">
-      <label for="account-username">Username</label>
-      <input id="account-username" value="${esc(ME.username)}" autocomplete="username" readonly>
-      <label for="account-current">Current password</label>
-      <input type="password" id="account-current" autocomplete="current-password" required>
-      <label for="account-new">New password (12+ characters)</label>
-      <input type="password" id="account-new" autocomplete="new-password" minlength="12" required>
-      <label for="account-confirm">Confirm new password</label>
-      <input type="password" id="account-confirm" autocomplete="new-password" minlength="12" required>
-      <button type="submit">Change password</button>
-      <div id="account-status" role="status"></div>
-    </form></div>
-    <div class="card"><h3>Settings</h3><label for="units">Distance units</label><select id="units"><option value="mi" ${miles() ? "selected" : ""}>Miles</option><option value="km" ${miles() ? "" : "selected"}>Kilometers</option></select><p class="mut">Saved to your account; Switchback uses it too. Also sets wind-speed units in ride weather forecasts.</p>
-    <label for="tempunits">Temperature units</label><select id="tempunits"><option value="f" ${fahrenheit() ? "selected" : ""}>Fahrenheit (°F)</option><option value="c" ${fahrenheit() ? "" : "selected"}>Celsius (°C)</option></select><p class="mut">Used for ride weather forecasts.</p>
-    <div id="um"></div></div>
-    <div class="card"><h3>Ride reminders</h3><p class="mut">A "time to go!" push notification before each ride you're confirmed ("yes") for, timed to your own travel time from home plus the buffer below. Needs a home set on your profile. On iPhone, this only works once you've added RideTribe to your Home Screen (Share → Add to Home Screen) -- a regular Safari tab can't receive it.</p>
-    <label><input type="checkbox" id="pushenabled" style="width:auto" ${ME.push_subscribed ? "checked" : ""}> Enable ride reminders on this device</label>
-    <label for="buffermin">Leave-by buffer (minutes before you'd arrive right on time)</label><input id="buffermin" type="number" min="0" max="180" value="${ME.departure_buffer_min}">
-    <div id="pushm"></div></div>
-    <div class="card"><h3>Your rider profile</h3>
+  m.innerHTML = `<div class="card"><h3>Your rider profile</h3>
     <div class="row" id="avrow"></div>
     <label>Display name</label><input id="dn" value="${esc(ME.display_name)}">
     <label>Ride styles</label><div class="chips" id="st">${chip(META.styles, ME.styles, "s")}</div>
@@ -459,6 +439,26 @@ async function profile() {
     <p class="mut" id="hlbl">${ME.home ? `✓ ${esc(ME.home.label)} (${ME.home.point[1].toFixed(4)}, ${ME.home.point[0].toFixed(4)})` : "Not set — search, use your location, or click the map."}</p>
     <div id="homemap"></div>
     <div class="row"><button class="p" id="save">Save</button><button id="hclr">Clear home</button></div><div id="m"></div></div>
+    <div class="card"><h3>Settings</h3><label for="units">Distance units</label><select id="units"><option value="mi" ${miles() ? "selected" : ""}>Miles</option><option value="km" ${miles() ? "" : "selected"}>Kilometers</option></select><p class="mut">Saved to your account; Switchback uses it too. Also sets wind-speed units in ride weather forecasts.</p>
+    <label for="tempunits">Temperature units</label><select id="tempunits"><option value="f" ${fahrenheit() ? "selected" : ""}>Fahrenheit (°F)</option><option value="c" ${fahrenheit() ? "" : "selected"}>Celsius (°C)</option></select><p class="mut">Used for ride weather forecasts.</p>
+    <div id="um"></div></div>
+    <div class="card"><h3>Ride reminders</h3><p class="mut">A "time to go!" push notification before each ride you're confirmed ("yes") for, timed to your own travel time from home plus the buffer below. Needs a home set on your profile. On iPhone, this only works once you've added RideTribe to your Home Screen (Share → Add to Home Screen) -- a regular Safari tab can't receive it.</p>
+    <label><input type="checkbox" id="pushenabled" style="width:auto" ${ME.push_subscribed ? "checked" : ""}> Enable ride reminders on this device</label>
+    <label for="buffermin">Leave-by buffer (minutes before you'd arrive right on time)</label><input id="buffermin" type="number" min="0" max="180" value="${ME.departure_buffer_min}">
+    <div id="pushm"></div></div>
+    <div class="card"><h3>Account</h3>
+    <form id="account-password">
+      <label for="account-username">Username</label>
+      <input id="account-username" value="${esc(ME.username)}" autocomplete="username" readonly>
+      <label for="account-current">Current password</label>
+      <input type="password" id="account-current" autocomplete="current-password" required>
+      <label for="account-new">New password (12+ characters)</label>
+      <input type="password" id="account-new" autocomplete="new-password" minlength="12" required>
+      <label for="account-confirm">Confirm new password</label>
+      <input type="password" id="account-confirm" autocomplete="new-password" minlength="12" required>
+      <button type="submit">Change password</button>
+      <div id="account-status" role="status"></div>
+    </form></div>
     <div class="card"><h3>Ride guidelines</h3><p class="mut">Starting list for rides you organize — suggestions for the group, never binding on anyone, and editable per ride afterward.</p>
     <div id="gl"></div>
     <div class="row"><input id="gtext" placeholder="Add a guideline"><button id="gadd" style="flex:0 0 auto">Add</button></div>
