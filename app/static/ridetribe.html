@@ -3,6 +3,14 @@
 <!-- Shared equipment checklist contributed by Codex. -->
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>RideTribe</title><link rel="icon" href="/static/favicon.ico"><link rel="stylesheet" href="/static/vendor/leaflet.css">
+<!-- iOS only delivers Web Push to a site added to the home screen (not a regular Safari tab), which needs a
+     manifest and these meta tags to be installable as a standalone app; the manifest also drives Android's own
+     install prompt. -->
+<link rel="manifest" href="/static/manifest.json">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#ff8a3d">
 <style>
 :root{--bg:#111418;--card:#1b2027;--fg:#e8ecf1;--mut:#9aa6b2;--acc:#ff8a3d;--ok:#4cc38a;--bad:#e5484d}
 *{box-sizing:border-box}body{margin:0;font:15px/1.4 system-ui,sans-serif;background:var(--bg);color:var(--fg)}
@@ -96,12 +104,41 @@ const coverage = text => miles() ? text : String(text).replace("110 miles", "180
 const flash = (el, msg, ok) => { el.innerHTML = `<p class="${ok ? "okc" : "err"}">${esc(msg)}</p>`; };
 const here = () => new Promise((res, rej) => navigator.geolocation ? navigator.geolocation.getCurrentPosition(p => res([+p.coords.longitude.toFixed(5), +p.coords.latitude.toFixed(5)]), rej) : rej(new Error("No location on this device")));
 
+// "Time to go!" push notifications. Registering the service worker is harmless and needs no permission, so it
+// happens for every signed-in visit; actually subscribing (which does need the Notification permission prompt)
+// only ever happens from an explicit tap on "Enable ride reminders" in Settings.
+function urlBase64ToUint8Array(base64) {
+  const padded = (base64 + "=".repeat((4 - base64.length % 4) % 4)).replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(padded);
+  return Uint8Array.from([...raw].map(c => c.charCodeAt(0)));
+}
+async function registerServiceWorker() {
+  if (!("serviceWorker" in navigator)) return null;
+  try { return await navigator.serviceWorker.register("/static/sw.js"); } catch (e) { return null; }
+}
+async function subscribeToPushNotifications() {
+  if (!("PushManager" in window) || !META.vapid_public_key) throw new Error("Push notifications aren't supported on this device/browser.");
+  const reg = await registerServiceWorker();
+  if (!reg) throw new Error("Couldn't register the service worker.");
+  const perm = await Notification.requestPermission();
+  if (perm !== "granted") throw new Error("Notification permission was not granted.");
+  const sub = await reg.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(META.vapid_public_key)});
+  await api("/api/rt/push/subscribe", {subscription: sub.toJSON()});
+}
+async function unsubscribeFromPushNotifications() {
+  if (!("serviceWorker" in navigator)) return;
+  const reg = await navigator.serviceWorker.getRegistration("/static/sw.js");
+  const sub = reg && await reg.pushManager.getSubscription();
+  if (sub) { await api("/api/rt/push/unsubscribe", {endpoint: sub.endpoint}); await sub.unsubscribe(); }
+}
+
 async function boot() {
   const st = await api("/api/state");
   if (!st.user) return login(st);
   PREFS = st.user.prefs || {};
   META = await api("/api/rt/meta"); ME = await api("/api/rt/me");
   $("#who").textContent = ME.display_name; $("#tabs").hidden = false;
+  registerServiceWorker();
   const inv = new URLSearchParams(location.search).get("ride"); if (inv) return ride(+inv);
   await refreshRideTabVisibility();
   show(TAB);
@@ -151,6 +188,10 @@ async function profile() {
   m.innerHTML = `<div class="card"><h3>Settings</h3><label for="units">Distance units</label><select id="units"><option value="mi" ${miles() ? "selected" : ""}>Miles</option><option value="km" ${miles() ? "" : "selected"}>Kilometers</option></select><p class="mut">Saved to your account; Switchback uses it too. Also sets wind-speed units in ride weather forecasts.</p>
     <label for="tempunits">Temperature units</label><select id="tempunits"><option value="f" ${fahrenheit() ? "selected" : ""}>Fahrenheit (°F)</option><option value="c" ${fahrenheit() ? "" : "selected"}>Celsius (°C)</option></select><p class="mut">Used for ride weather forecasts.</p>
     <div id="um"></div></div>
+    <div class="card"><h3>Ride reminders</h3><p class="mut">A "time to go!" push notification before each ride you're confirmed ("yes") for, timed to your own travel time from home plus the buffer below. Needs a home set on your profile. On iPhone, this only works once you've added RideTribe to your Home Screen (Share → Add to Home Screen) -- a regular Safari tab can't receive it.</p>
+    <label><input type="checkbox" id="pushenabled" style="width:auto" ${ME.push_subscribed ? "checked" : ""}> Enable ride reminders on this device</label>
+    <label for="buffermin">Leave-by buffer (minutes before you'd arrive right on time)</label><input id="buffermin" type="number" min="0" max="180" value="${ME.departure_buffer_min}">
+    <div id="pushm"></div></div>
     <div class="card"><h3>Your rider profile</h3>
     <div class="row" id="avrow"></div>
     <label>Display name</label><input id="dn" value="${esc(ME.display_name)}">
@@ -180,6 +221,15 @@ async function profile() {
   $("#tempunits").onchange = async () => { try {
     const st = await api("/api/state"), prefs = {...(st.user.prefs || {}), temp_units: $("#tempunits").value};
     await api("/api/prefs", {prefs}); PREFS = prefs; profile(); } catch (e) { flash($("#um"), e.message); } };
+  $("#pushenabled").onchange = async e => { const checked = e.target.checked; e.target.disabled = true;
+    try {
+      if (checked) { await subscribeToPushNotifications(); flash($("#pushm"), "Ride reminders enabled on this device.", true); }
+      else { await unsubscribeFromPushNotifications(); flash($("#pushm"), "Ride reminders turned off on this device."); }
+    } catch (err) { e.target.checked = !checked; flash($("#pushm"), err.message); }
+    e.target.disabled = false; };
+  $("#buffermin").onchange = async () => { const v = +$("#buffermin").value;
+    try { await api("/api/rt/profile", {departure_buffer_min: v}); flash($("#pushm"), "Saved.", true); }
+    catch (err) { flash($("#pushm"), err.message); } };
   m.querySelectorAll("[data-s]").forEach(b => b.onclick = () => b.classList.toggle("on"));
 
   const home = ME.home ? {point: ME.home.point, label: ME.home.label} : {point: null, label: "Home"};
