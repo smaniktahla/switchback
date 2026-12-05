@@ -342,3 +342,62 @@ def test_ride_day_voice_requires_confirmed_membership_and_issues_audio_only_toke
     assert organizer.post(path, {"ride": ride_id})[0] == 200
     monkeypatch.setattr(voice, "now", lambda: now + datetime.timedelta(days=1))
     assert organizer.post(path, {"ride": ride_id})[0] == 404
+
+
+def test_live_ride_sharing_is_opt_in_and_limited_to_confirmed_riders(rt, monkeypatch):
+    from datetime import date
+    from uuid import uuid4
+
+    server, riders, ids = rt
+    organizer = riders["alice"]
+    viewer = Client(organizer.port)
+    assert viewer.post("/api/rt/signup", {"username": "live-rider", "password": PW})[0] == 200
+    viewer_id = viewer.get("/api/rt/me")[1]["id"]
+
+    status, ride = organizer.post("/api/rt/rides", {
+        "title": "Live test", "date": date.today().isoformat(), "visibility": "open",
+        "meetup": {"point": MEETUP, "label": "Meetup"},
+    })
+    assert status == 200
+    rid = ride["id"]
+    path = f"/api/rt/rides/{rid}/live"
+    organizer_session, viewer_session = str(uuid4()), str(uuid4())
+    assert Client(organizer.port).get(path)[0] == 401
+    assert viewer.get(path)[0] == 404
+    assert viewer.post(path, {"point": HOME_B, "session": viewer_session})[0] == 404
+    assert organizer.get(path)[1]["riders"] == []
+
+    assert viewer.post("/api/rt/rides/join", {"ride": rid})[0] == 200
+    assert organizer.post(path, {"point": HOME_A, "session": organizer_session})[0] == 200
+    assert viewer.post(path, {"point": HOME_B, "session": viewer_session})[0] == 200
+    for rider in (organizer, viewer):
+        status, data = rider.get(path)
+        assert status == 200 and data["meetup"] == "Meetup"
+        positions = {p["id"]: p for p in data["riders"]}
+        assert set(positions) == {ids["alice"], viewer_id}
+        assert positions[ids["alice"]]["point"] == HOME_A
+        assert positions[viewer_id]["point"] == HOME_B
+        assert all(isinstance(p["eta"], int) for p in positions.values())
+
+    assert viewer.post(path, {"session": str(uuid4()), "stop": True})[0] == 200
+    assert len(organizer.get(path)[1]["riders"]) == 2
+    assert viewer.post(path, {"session": viewer_session, "stop": True})[0] == 200
+    assert [p["id"] for p in organizer.get(path)[1]["riders"]] == [ids["alice"]]
+    assert viewer.post(path, {"point": HOME_B, "session": viewer_session})[0] == 200
+    assert viewer.post("/api/rt/rides/rsvp", {"ride": rid, "rsvp": "maybe"})[0] == 200
+    assert viewer.get(path)[0] == 404
+    assert viewer.post("/api/rt/rides/rsvp", {"ride": rid, "rsvp": "yes"})[0] == 200
+    assert [p["id"] for p in viewer.get(path)[1]["riders"]] == [ids["alice"]]
+
+    def unavailable(*args):
+        raise RuntimeError("Router offline")
+
+    monkeypatch.setattr(server.RT, "gh_route", unavailable)
+    assert viewer.post(path, {"point": HOME_B, "session": viewer_session})[0] == 200
+    assert next(p for p in organizer.get(path)[1]["riders"] if p["id"] == viewer_id)["eta"] is None
+    with server.RT.s.lock:
+        server.RT.live_fixes[(rid, ids["alice"])]["updated"] -= 100
+    assert [p["id"] for p in viewer.get(path)[1]["riders"]] == [viewer_id]
+    assert organizer.post("/api/rt/block", {"id": viewer_id})[0] == 200
+    assert viewer.get(path)[0] == 404
+    assert organizer.get(path)[1]["riders"] == []

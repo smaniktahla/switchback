@@ -130,7 +130,7 @@ const HELP_TOPICS = {
   tribe: ["Buddies and sharing", "Use Tribe to review buddy requests and manage who can see details you share. Review or revoke sharing for each buddy here."],
   discover: ["Find riders", "Search for discoverable riders by name or filter by riding style and bike category. Send a buddy request from a rider's card."],
   talk: ["Group calls", "On ride day, open Talk to join the group call for a ride you organized or confirmed. You join with the mic off. You can return to the map while still in the call."],
-  navigation: ["Navigation", "Open Ride today under Let's Ride on ride day to see the route and directions. Allow location access to show your position and follow your progress. Set up navigation while stopped."],
+  navigation: ["Navigation", "Open Ride today under Let's Ride on ride day to see the route and directions. Allow location access to follow your progress. Under Live riders, choose Share my location to put your pin and meetup ETA on the confirmed group’s map. Set up navigation while stopped."],
 };
 let helpTopic = "login";
 const helpDialog = $("#helpguide");
@@ -1275,8 +1275,14 @@ const retracePref = {};   // ride id -> rider's own choice of "return the way I 
 // server-side) plus a live map and GPS position, so a rider can follow the plan without reading small text while
 // moving. Group voice (Nina/Needle, VoIP) is a separate, much bigger epic -- see design-specs E05/E07/E08 -- and
 // isn't started here.
-let RIDE_SEL = null, NAV_MAP, NAV_WATCH = null, NAV_VIEW = "map";
-function stopNavWatch() { if (NAV_WATCH != null) { navigator.geolocation.clearWatch(NAV_WATCH); NAV_WATCH = null; } }
+let RIDE_SEL = null, NAV_MAP, NAV_WATCH = null, NAV_VIEW = "map", stopLiveRide;
+function stopNavWatch() {
+  if (NAV_WATCH != null) { navigator.geolocation.clearWatch(NAV_WATCH); NAV_WATCH = null; }
+  stopLiveRide?.();
+  stopLiveRide = null;
+}
+window.addEventListener("pagehide", stopNavWatch);
+window.addEventListener("pageshow", event => { if (event.persisted && TAB === "ride") rideTab(); });
 function capitalize(s) { return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
 function haversineKm(a, b) {   // a, b are [lon, lat]
   const R = 6371, rad = d => d * Math.PI / 180;
@@ -1371,15 +1377,125 @@ function initNavMap(steps, r) {
     color: s.road ? "#ff8a3d" : "#4cc38a", weight: s.road ? 5 : 4, dashArray: s.road ? null : "6 6",
   }).addTo(NAV_MAP));
   L.circleMarker([r.meetup.point[1], r.meetup.point[0]], {radius: 8, color: "#111", fillColor: "#ff8a3d", fillOpacity: 1, weight: 3}).addTo(NAV_MAP).bindTooltip(esc(r.meetup.label));
-  const b = lines[0].getBounds(); lines.forEach(l => b.extend(l.getBounds())); NAV_MAP.fitBounds(b, {padding: [20, 20]});
+  const bounds = L.latLngBounds([r.meetup.point[1], r.meetup.point[0]], [r.meetup.point[1], r.meetup.point[0]]);
+  lines.forEach(line => bounds.extend(line.getBounds()));
+  const fitRoute = () => { rotateNavMap(null); NAV_MAP.fitBounds(bounds, {padding: [20, 20], maxZoom: 16}); };
+  fitRoute();
   let youMarker = null;
-  return (here, heading) => {
+  const placeYou = (here, heading) => {
     if (!here) return;
     if (youMarker) youMarker.setLatLng([here[1], here[0]]); else youMarker = L.circleMarker([here[1], here[0]], {radius: 9, color: "#111", fillColor: "#3da9ff", fillOpacity: 1, weight: 3}).addTo(NAV_MAP);
     // Keep the current zoom level (unlike Recenter, which re-fits the whole route) -- a continuous follow,
     // not a jarring zoom-out every GPS tick. Stops the moment the rider pans the map themselves.
     if (NAV_FOLLOW) { NAV_MAP.panTo([here[1], here[0]], {animate: true, duration: 0.5}); rotateNavMap(heading); }
   };
+  return {placeYou, fitRoute};
+}
+function setupLiveRide(panel, ride) {
+  const path = `/api/rt/rides/${ride.id}/live`;
+  const button = panel.querySelector("button");
+  const status = panel.querySelector("[role=status]");
+  const list = panel.querySelector("ul");
+  let active = true, sharing = null, reading = false;
+  const markers = L.featureGroup().addTo(NAV_MAP);
+  const showGroup = panel.querySelector("[data-show-group]");
+  showGroup.onclick = () => {
+    NAV_FOLLOW = false;
+    rotateNavMap(null);
+    $("#navresume").hidden = false;
+    NAV_MAP.fitBounds(markers.getBounds().extend([ride.meetup.point[1], ride.meetup.point[0]]),
+                      {padding: [30, 30], maxZoom: 16});
+  };
+
+  async function refresh() {
+    if (!active || reading) return;
+    reading = true;
+    try {
+      const {riders, meetup} = await api(path);
+      if (!active) return;
+      markers.clearLayers();
+      list.replaceChildren(...riders.map(rider => {
+        const name = rider.id === ME.id ? "You" : rider.name;
+        const minutes = rider.eta == null ? null : Math.ceil((rider.eta - Date.now() / 1000) / 60);
+        const estimate = minutes == null ? "ETA unavailable"
+          : minutes <= 0 ? `ETA updating for ${meetup}` : `~${minutes} min to ${meetup}`;
+        if (rider.id !== ME.id) {
+          L.circleMarker([rider.point[1], rider.point[0]], {
+            radius: 8, color: "#111", fillColor: "#b98cff", fillOpacity: 1, weight: 2,
+          }).bindTooltip(`${esc(name)} · ${esc(estimate)}`).addTo(markers);
+        }
+        const item = document.createElement("li");
+        item.textContent = `${name} · ${estimate}`;
+        return item;
+      }));
+      showGroup.disabled = NAV_VIEW !== "map" || !markers.getLayers().length;
+      panel.querySelector("[data-live-count]").textContent = riders.length ? "" : "Nobody is sharing yet.";
+    } catch (error) {
+      if (!active) return;
+      markers.clearLayers();
+      showGroup.disabled = true;
+      list.replaceChildren();
+      panel.querySelector("[data-live-count]").textContent = error.message;
+    } finally {
+      reading = false;
+    }
+  }
+
+  function stopSharing() {
+    const current = sharing;
+    if (!current) return;
+    sharing = null;
+    clearInterval(current.timer);
+    button.textContent = "Share my location";
+    status.textContent = "Location sharing is off.";
+    const stop = () => fetch(path, {
+      method: "POST", keepalive: true,
+      headers: {"Content-Type": "application/json", "X-Requested-With": "switchback"},
+      body: JSON.stringify({session: current.id, stop: true}),
+    }).catch(() => {});
+    stop();
+    // A final fix can have been in transit when Stop was pressed.
+    current.pending?.finally(stop);
+  }
+
+  button.disabled = !navigator.geolocation;
+  button.onclick = () => {
+    if (sharing) { stopSharing(); return; }
+    const current = {id: crypto.randomUUID(), locating: false};
+    sharing = current;
+    button.textContent = "Stop sharing";
+    status.textContent = "Waiting for a GPS fix…";
+    function publish() {
+      if (sharing !== current || current.locating || current.pending || document.hidden) return;
+      current.locating = true;
+      navigator.geolocation.getCurrentPosition(position => {
+        current.locating = false;
+        if (sharing !== current || document.hidden) return;
+        const point = [position.coords.longitude, position.coords.latitude];
+        current.pending = api(path, {point, session: current.id}).then(() => {
+          if (sharing === current) status.textContent = "Sharing with confirmed riders.";
+        }).catch(error => {
+          if (sharing === current) status.textContent = error.message;
+        }).finally(() => { current.pending = null; });
+      }, error => {
+        current.locating = false;
+        if (sharing !== current) return;
+        if (error.code === error.PERMISSION_DENIED) stopSharing();
+        status.textContent = error.code === error.PERMISSION_DENIED ? "Location permission is blocked." : "Waiting for a GPS fix…";
+      }, {enableHighAccuracy: true, maximumAge: 5000, timeout: 9000});
+    }
+    current.timer = setInterval(publish, 10000);
+    publish();
+  };
+  const polling = setInterval(refresh, 10000);
+  refresh();
+  stopLiveRide = () => {
+    active = false;
+    clearInterval(polling);
+    stopSharing();
+    markers.remove();
+  };
+  return () => { showGroup.disabled = NAV_VIEW !== "map" || !markers.getLayers().length; };
 }
 async function renderNav(el, id) {
   stopNavWatch();
@@ -1392,13 +1508,31 @@ async function renderNav(el, id) {
     <button class="p navresume" id="navresume" hidden>▶ Resume turn-by-turn</button>
     <div id="navbanner" class="navbanner">Getting your location…<small>Steps and map still work without it.</small></div>
     <div id="navmap" class="${NAV_VIEW === "map" ? "" : "hide"}"><div id="navmapinner"></div></div>
-    <div id="navsteps" class="${NAV_VIEW === "steps" ? "" : "hide"}"></div>`;
+    <div id="navsteps" class="${NAV_VIEW === "steps" ? "" : "hide"}"></div>
+    ${r.organizer === ME.id || r.attendees.some(rider => rider.id === ME.id && rider.rsvp === "yes") ? `
+      <section class="card" id="live-riders">
+        <h3>Live riders</h3>
+        <p class="mut">Confirmed riders can see your exact location and estimated time to the meetup while you share. Sharing pauses when Ride today is in the background and stops when you leave this screen.</p>
+        <div class="row"><button type="button">Share my location</button>
+          <button type="button" data-show-group disabled>Show riders on map</button></div>
+        <p class="mut" role="status"></p><p class="mut" data-live-count></p>
+        <ul aria-label="Riders sharing location"></ul>
+      </section>` : ""}`;
   renderNavSteps($("#navsteps"), steps, -1);
   NAV_FOLLOW = true;
-  let placeYou = initNavMap(steps, r);
+  const {placeYou, fitRoute} = initNavMap(steps, r);
+  const livePanel = el.querySelector("#live-riders");
+  const updateLiveMapButton = livePanel ? setupLiveRide(livePanel, r) : null;
   let lastHere = null, lastHeading = null;
-  $("#navrecenter").onclick = () => { NAV_FOLLOW = true; $("#navresume").hidden = true; if (NAV_MAP) placeYou = initNavMap(steps, r); if (lastHere) placeYou(lastHere, lastHeading); };
-  $("#navtoggle").onclick = () => { NAV_VIEW = NAV_VIEW === "map" ? "steps" : "map"; renderNav(el, id); };
+  $("#navrecenter").onclick = () => { NAV_FOLLOW = true; $("#navresume").hidden = true; fitRoute(); if (lastHere) placeYou(lastHere, lastHeading); };
+  $("#navtoggle").onclick = event => {
+    NAV_VIEW = NAV_VIEW === "map" ? "steps" : "map";
+    $("#navmap").classList.toggle("hide", NAV_VIEW !== "map");
+    $("#navsteps").classList.toggle("hide", NAV_VIEW !== "steps");
+    event.currentTarget.textContent = NAV_VIEW === "map" ? "Steps" : "Map";
+    if (NAV_VIEW === "map") NAV_MAP.invalidateSize();
+    updateLiveMapButton?.();
+  };
   // A manual drag disengages auto-follow (see initNavMap's dragstart handler); this is the big, glove-friendly
   // way back in -- snap straight to the rider's own position at a reasonably close zoom, not Recenter's full
   // zoomed-out route fit, since by now they've already seen the plan and just want to keep riding.
@@ -1538,6 +1672,7 @@ async function joinRideCall(ride) {
 }
 
 async function rideTab() {
+  stopNavWatch();
   helpTopic = "navigation";
   const m = $("#main"); m.innerHTML = `<p class="mut">Loading…</p>`;
   const todays = await todaysRides();
