@@ -42,6 +42,7 @@ from store import ROAD_ID_BASE, ApiError, Store, check_password            # noq
 
 AUTH_ON = os.environ.get("SWITCHBACK_AUTH", "on").lower() != "off"      # off = single-user mode (desktop / localhost), everyone is the owner
 DATA_DIR = Path(os.environ.get("SWITCHBACK_DATA", HERE.parent / "data_private"))
+RIDETRIBE_LANDING_HOST = os.environ.get("RIDETRIBE_LANDING_HOST", "").strip().lower()
 SECURE_COOKIES = os.environ.get("SWITCHBACK_SECURE_COOKIES") == "1"
 LEGACY_ROADS = DATA_DIR / "custom_roads.json"                           # pre-accounts hand-added roads, imported once into the first admin
 STORE = Store(DATA_DIR / "switchback.db")
@@ -391,7 +392,16 @@ class H(SimpleHTTPRequestHandler):
             # which browsers report as a bare "NetworkError" with no indication of what actually went wrong.
             return ok_json(self, {"error": str(e)}, 400)
         if path in ("/", ""):
-            self.send_response(302); self.send_header("Location", "/static/index.html"); self.end_headers(); return
+            host = self.headers.get("Host", "").partition(":")[0].lower()
+            location = "/static/index.html"
+            if RIDETRIBE and RIDETRIBE_LANDING_HOST and host == RIDETRIBE_LANDING_HOST:
+                location = "/static/ridetribe.html"
+                _, separator, query = self.path.partition("?")
+                location += separator + query
+            self.send_response(302)
+            self.send_header("Location", location)
+            self.end_headers()
+            return
         if not path.startswith("/static/"):         # only the web UI is public; data and code are not
             return self.send_error(404)
         return super().do_GET()
