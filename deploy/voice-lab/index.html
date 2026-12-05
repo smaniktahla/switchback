@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RideTribe Voice Lab</title>
+  <style>
+    body { margin: 0; padding: 1rem; background: #111418; color: #e8ecf1; font: 1rem/1.5 system-ui, sans-serif; }
+    main { max-width: 31rem; margin: 2rem auto; }
+    form, section { background: #1b2027; border-radius: .8rem; padding: 1rem; }
+    label { display: block; }
+    input, button { box-sizing: border-box; min-height: 44px; font: inherit; padding: .55rem .8rem; border-radius: .45rem; border: 1px solid #46515f; }
+    input { width: 100%; margin: .25rem 0 .85rem; background: #111418; color: #e8ecf1; }
+    button { background: #ff8a3d; color: #111418; font-weight: 650; cursor: pointer; }
+    button:disabled { opacity: .55; }
+    .controls { display: flex; flex-wrap: wrap; gap: .5rem; }
+    #status { min-height: 3rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>RideTribe Voice Lab</h1>
+    <p>Test audio with your helmet connected while stationary.</p>
+    <p id="status" role="status" aria-live="polite">Enter your test room code to join.</p>
+    <form id="join">
+      <label for="name">Display name</label>
+      <input id="name" maxlength="40" autocomplete="nickname" required>
+      <label for="code">Test room code</label>
+      <input id="code" type="password" autocomplete="off" required>
+      <button id="join-button" type="submit">Join test call</button>
+    </form>
+    <section id="call" aria-label="Call controls" hidden>
+      <div class="controls">
+        <button id="microphone" type="button">Turn mic on</button>
+        <button id="audio" type="button" hidden>Enable speaker audio</button>
+        <button id="leave" type="button">Leave call</button>
+      </div>
+      <h2>In the call</h2>
+      <ul id="participants"></ul>
+    </section>
+    <div id="tracks"></div>
+  </main>
+  <script type="module" src="/voice.js"></script>
+</body>
+</html>
