@@ -59,3 +59,7 @@ Signed-in riders can open Help to send a note and an optional screenshot. The se
 Set `RIDETRIBE_REPORT_SMTP_HOST` and `RIDETRIBE_REPORT_FROM` to enable delivery through an SMTP relay on port 587 with STARTTLS. If the relay requires authentication, set `RIDETRIBE_REPORT_SMTP_USER` and `RIDETRIBE_REPORT_SMTP_PASSWORD`. The recipient defaults to `salil@ninjamonkey.dev` and can be overridden with `RIDETRIBE_REPORT_TO`. Set `RIDETRIBE_VERSION` to the deployed revision.
 
 For a local relay or SSH tunnel, use `RIDETRIBE_REPORT_LOCAL_RELAY_PORT` with `RIDETRIBE_REPORT_FROM`. This mode only connects to `127.0.0.1` and relies on the relay or tunnel for transport security.
+
+### Buddy invite email
+
+**Invite a friend** can email the existing one-time buddy link or create a link to share manually. Email invites reuse the report SMTP relay and require `RIDETRIBE_LANDING_HOST` so recipients get the public URL. Set `RIDETRIBE_INVITE_FROM` to an address authorized by that relay to override the default `RIDETRIBE_REPORT_FROM` sender.

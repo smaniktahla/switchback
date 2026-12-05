@@ -259,3 +259,38 @@ def test_invite_link_makes_buddies_and_signup_can_be_closed(rt):
     m.OPEN_SIGNUP = False
     assert Client(r["bob"].port).post("/api/rt/signup", {"username": "frank", "password": PW})[0] == 403
     m.OPEN_SIGNUP = True
+
+
+def test_email_invite_uses_same_link_and_survives_mail_failure(rt, monkeypatch):
+    server, riders, ids = rt
+    from ridetribe_mail import ApiError
+    import ridetribe_mail
+
+    monkeypatch.setattr(server, "RIDETRIBE_LANDING_HOST", "ridetribe.example")
+    emails = []
+    monkeypatch.setattr(ridetribe_mail, "send_mail", lambda message, sender=None: emails.append(message))
+    organizer = riders["dave"]
+    path = "/api/rt/invite-link"
+    assert organizer.post(path, {"email": "first@example.org,second@example.org"})[0] == 400
+    assert organizer.post(path, {"email": "friend@example.org\nBcc: other@example.org"})[0] == 400
+    assert not emails
+
+    status, invite = organizer.post(path, {"email": "friend@example.org"})
+    assert status == 200 and invite["emailed"] is True
+    message, = emails
+    assert message["To"] == "friend@example.org"
+    assert invite["url"].startswith("https://ridetribe.example/")
+    assert invite["url"] in message.get_content()
+    guest = Client(organizer.port)
+    assert guest.post("/api/accept", {"username": "emailguest", "password": PW, "token": invite["token"]})[0] == 200
+    assert guest.get(f"/api/rt/riders/{ids['dave']}")[1]["relationship"] == "buddy"
+    assert Client(organizer.port).post("/api/accept", {"username": "reuseguest", "password": PW, "token": invite["token"]})[0] == 410
+
+    def unavailable(message, sender=None):
+        raise ApiError(503, "Unavailable")
+
+    monkeypatch.setattr(ridetribe_mail, "send_mail", unavailable)
+    status, fallback = organizer.post(path, {"email": "friend@example.org"})
+    assert status == 200 and fallback["emailed"] is False
+    assert fallback["url"].endswith(fallback["token"])
+    assert organizer.post(path)[0] == 200

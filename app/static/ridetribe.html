@@ -467,7 +467,21 @@ async function profile() {
     ${ME.bikes.map(b => `<div class="row"><span>${esc(b.category)} ${b.make_model ? "· " + esc(b.make_model) : ""}</span><button data-del="${b.id}">Remove</button></div>`).join("")}
     <div class="row"><select id="bc">${META.bike_categories.map(c => `<option>${c}</option>`).join("")}</select><input id="bm" placeholder="make / model (optional, private)"></div>
     <button id="addb">Add bike</button></div>
-    <div class="card"><h3>Invite a friend</h3><p class="mut">One-time link; when they join you become buddies. Nothing is shared until you choose.</p><button id="inv">Create invite link</button><div id="il"></div></div>
+    <div class="card"><h3>Invite a friend</h3>
+      <p class="mut">When your friend accepts the one-time invitation, you become buddies.</p>
+      <form id="invite-form">
+        <label for="invite-email">Friend’s email address</label>
+        <input id="invite-email" type="email" maxlength="254" required>
+        <button class="p" type="submit">Send invite email</button>
+        <button id="inv" type="button">Create link only</button>
+      </form>
+      <div id="invite-status" role="status"></div>
+      <div id="il" hidden>
+        <label for="invite-url">Invite URL</label><input id="invite-url" readonly>
+        <button id="invite-copy" type="button">Copy invite link</button>
+        <p class="mut">Valid 7 days, single use.</p>
+      </div>
+    </div>
     <div class="card"><button id="welcome-restart">Restart onboarding</button> <button id="out">Sign out</button></div>`;
   $("#account-password").onsubmit = async event => {
     event.preventDefault();
@@ -574,8 +588,35 @@ async function profile() {
   renderAvatarRow();
   $("#addb").onclick = async () => { try { await api("/api/rt/bikes", {category: $("#bc").value, make_model: $("#bm").value}); profile(); } catch (e) { alert(e.message); } };
   m.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { await api("/api/rt/bikes/delete", {id: +b.dataset.del}); profile(); });
-  $("#inv").onclick = async () => { const t = await api("/api/rt/invite-link", {}); const url = `${location.origin}/static/ridetribe.html?invite=${t.token}`;
-    $("#il").innerHTML = `<input readonly value="${esc(url)}" onclick="this.select()"><p class="mut">Valid 7 days, single use.</p>`; };
+  const inviteForm = $("#invite-form");
+  const inviteLink = $("#invite-url");
+  const inviteStatus = $("#invite-status");
+  async function inviteFriend(email) {
+    const buttons = [...inviteForm.querySelectorAll("button")];
+    buttons.forEach(button => { button.disabled = true; });
+    try {
+      const result = await api("/api/rt/invite-link", email ? {email} : {});
+      inviteLink.value = result.url || `${location.origin}/static/ridetribe.html?invite=${encodeURIComponent(result.token)}`;
+      $("#il").hidden = false;
+      const message = email ? (result.emailed ? "Invite email sent." : "The email couldn’t be sent. You can still copy the link.") : "Invite link ready.";
+      flash(inviteStatus, message, !email || result.emailed);
+    } catch (error) {
+      flash(inviteStatus, error.message);
+    } finally {
+      buttons.forEach(button => { button.disabled = false; });
+    }
+  }
+  inviteForm.onsubmit = event => { event.preventDefault(); return inviteFriend($("#invite-email").value.trim()); };
+  $("#inv").onclick = () => inviteFriend();
+  $("#invite-copy").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(inviteLink.value);
+      flash(inviteStatus, "Invite link copied.", true);
+    } catch {
+      inviteLink.focus();
+      inviteLink.select();
+    }
+  };
   $("#welcome-restart").onclick = () => onboarding(profile);
   $("#out").onclick = async () => { await api("/api/logout", {}); location.reload(); };
 }

@@ -16,6 +16,7 @@ import os
 import re
 import ssl
 import sys
+import time
 import urllib.request
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -629,10 +630,54 @@ def rt_post(h, p, req, u):
         return RT.unblock(me, int(req["id"]))
     if p == "/api/rt/grant":
         return RT.set_grant(me, int(req["id"]), req.get("field"), bool(req.get("on")))
-    if p == "/api/rt/invite-link":                                      # a rider invites a friend; accepting makes you buddies
+    if p == "/api/rt/invite-link":
         if not RIDER_INVITES and u["role"] != "admin":
             raise ApiError(403, "Invites are admin-only on this server.")
-        t, exp = STORE.create_token("invite", me, role="rider", note=f"buddy:{me}"); return {"token": t, "expires": exp}
+        email = req.get("email")
+        if email is not None:
+            from email.errors import HeaderParseError
+            from email.headerregistry import Address
+            if not isinstance(email, str) or len(email) > 254 or not email.isascii():
+                raise ApiError(400, "Enter a valid email address.")
+            email = email.strip()
+            try:
+                address = Address(addr_spec=email)
+                if not address.username or "." not in address.domain or address.addr_spec != email:
+                    raise ValueError()
+            except (ValueError, IndexError, HeaderParseError):
+                raise ApiError(400, "Enter a valid email address.") from None
+        note = f"buddy:{me}"
+        with STORE.lock:
+            if email and STORE.one(
+                "SELECT COUNT(*) AS n FROM tokens WHERE kind='invite' AND created_by=? AND note=? AND created>?",
+                me, note, int(time.time()) - 86400,
+            )["n"] >= 10:
+                raise ApiError(429, "Too many invites today. Create a link or try emailing again tomorrow.")
+            token, expires = STORE.create_token("invite", me, role="rider", note=note)
+        result = {"token": token, "expires": expires}
+        if RIDETRIBE_LANDING_HOST:
+            result["url"] = f"https://{RIDETRIBE_LANDING_HOST}/static/ridetribe.html?invite={token}"
+        if email:
+            result["emailed"] = False
+            if "url" in result:
+                from email.message import EmailMessage
+                from ridetribe_mail import send_mail
+                message = EmailMessage()
+                message["Subject"] = "You're invited to RideTribe"
+                message["To"] = email
+                inviter = RT.profile_view(me, me)["display_name"]
+                message.set_content(
+                    f"{inviter} invited you to join RideTribe and connect as riding buddies.\n\n"
+                    f"Accept your invitation: {result['url']}\n\n"
+                    "This link expires in 7 days and can be used once. "
+                    "If you weren't expecting an invitation, you can ignore this email."
+                )
+                try:
+                    send_mail(message, sender=os.environ.get("RIDETRIBE_INVITE_FROM"))
+                    result["emailed"] = True
+                except ApiError:
+                    pass  # The link is still usable if the relay could not send the message.
+        return result
     if p == "/api/rt/rides":
         return RT.create_ride(me, req)
     if p == "/api/rt/rides/update":
