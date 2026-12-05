@@ -24,7 +24,7 @@ import json
 import math
 import time
 
-from PIL import Image, ImageDraw
+from PIL import Image
 
 from store import ApiError
 from switchback import weather
@@ -856,6 +856,8 @@ class Tribe:
             out.append({"id": r["id"], "title": r["title"], "ride_type": r["ride_type"], "date": r["ride_date"],
                         "depart_at": r["depart_at"], "organizer_name": r["organizer_name"],
                         "organizer_years_riding": profile.get("years_riding"),
+                        "organizer_styles": profile.get("styles", []),
+                        "organizer_bike_categories": list(dict.fromkeys(bike["category"] for bike in profile.get("bikes", []))),
                         "organizer_avatar_url": (f"/api/rt/riders/{r['organizer']}/avatar?v={profile['avatar_updated']}"
                                                  if profile.get("avatar_updated") else None),
                         "meetup_label": json.loads(r["meetup"])["label"],
@@ -868,27 +870,7 @@ class Tribe:
         if r["visibility"] != "open":
             raise ApiError(404, "No such open ride.")
         organizer = self._visible_user(viewer, r["organizer"])
-        points = self._group_route(r, organizer)["points"]
-        width, height, margin = 640, 240, 24
-        image = Image.new("RGB", (width, height), "#101820")
-        draw = ImageDraw.Draw(image)
-
-        # Approximate local projection, then fit the route in the thumbnail without stretching it.
-        lon, lat = points[0][:2]
-        longitude_scale = math.cos(math.radians(lat))
-        projected = [((p[0] - lon) * longitude_scale, lat - p[1]) for p in points]
-        xs, ys = zip(*projected)
-        mid_x, mid_y = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
-        span = max((max(xs) - min(xs)) / (width - 2 * margin),
-                   (max(ys) - min(ys)) / (height - 2 * margin), 1e-9)
-        pixels = [(width / 2 + (x - mid_x) / span, height / 2 + (y - mid_y) / span) for x, y in projected]
-        if len(pixels) > 1:
-            draw.line(pixels, fill="#ff8a3d", width=6, joint="curve")
-        start_x, start_y = pixels[0]
-        draw.ellipse((start_x - 6, start_y - 6, start_x + 6, start_y + 6), fill="#e8ecf1", outline="#101820", width=2)
-        out = io.BytesIO()
-        image.save(out, format="PNG")
-        return out.getvalue()
+        return {"points": self._group_route(r, organizer)["points"]}
 
     def request_join(self, viewer, rid):
         """Self-join (or self-request, if the organizer requires approval) an open ride. Never usable on a private

@@ -53,7 +53,7 @@ label{color:var(--mut);font-size:.85rem}.row{display:flex;gap:.5rem;align-items:
 #welcome input[type=checkbox]{width:auto;margin-right:.4rem}
 .open-organizer{display:flex;gap:.65rem;align-items:center;margin:.65rem 0}
 .open-avatar{width:40px;height:40px;object-fit:cover;border-radius:50%}
-.open-preview{display:block;width:100%;aspect-ratio:8/3;border-radius:8px;background:#101820}
+.open-preview{width:100%;aspect-ratio:8/3;min-height:150px;border-radius:8px;background:#101820;overflow:hidden;isolation:isolate}
 .open-preview[hidden]{display:none}
 .open-ride-card{cursor:pointer}
 .open-ride-link{display:block;width:100%;padding:0;background:none;text-align:left;font-weight:700}
@@ -574,26 +574,80 @@ async function openRides() {
       const date = Number.isNaN(rideDate.getTime()) ? (r.date || "Date TBD") : rideDate.toLocaleDateString([], {dateStyle: "medium"});
       const time = r.depart_at ? new Date(r.depart_at).toLocaleTimeString([], {timeStyle: "short"}) : "Time TBD";
       const experience = r.organizer_years_riding;
+      const summary = [
+        experience == null ? "" : `${experience} ${experience === 1 ? "year" : "years"} riding`,
+        r.organizer_styles?.length ? `Rides ${r.organizer_styles.join(", ")}` : "",
+        r.organizer_bike_categories?.length ? `Bikes: ${r.organizer_bike_categories.join(", ")}` : "",
+      ].filter(Boolean);
       return `<article class="card open-ride-card" data-r="${r.id}">
         <button type="button" class="open-ride-link">${esc(r.title)} <span class="pill">${esc(r.ride_type)}</span></button>
         <p class="mut">${esc(date)} · ${esc(time)} · Meet at ${esc(r.meetup_label)} · ${slotsLabel(r.slots)}</p>
-        <img class="open-preview" src="/api/rt/rides/${r.id}/preview.png" alt="Group route preview" loading="lazy" width="640" height="240">
+        <div class="open-preview" data-preview="${r.id}" role="region" aria-label="Group route map"></div>
         <div class="open-organizer">
           ${r.organizer_avatar_url ? `<img class="open-avatar" src="${esc(r.organizer_avatar_url)}" alt="" loading="lazy" width="40" height="40">` : ""}
-          <div><b>${esc(r.organizer_name)}</b><div class="mut">Organizer${experience == null ? "" : ` · ${experience} ${experience === 1 ? "year" : "years"} riding`}</div></div>
+          <div><b>${esc(r.organizer_name)}</b><div class="mut">Organizer</div>
+            ${summary.length ? `<div class="mut">${esc(summary.join(" · "))}</div>` : ""}
+          </div>
         </div>
         <div class="row">${r.mine ? `<span class="mut">You're on this ride</span>` : r.pending ? `<span class="mut">Request pending</span>` :
           r.slots.available === 0 ? `<span class="mut">Full</span>` : `<button class="p" data-join="${r.id}" style="flex:0 0 auto">${r.require_approval ? "Request to join" : "Join"}</button>`}</div>
       </article>`;
     }).join("") : `<p class="mut">No open rides right now.</p>`);
   m.querySelectorAll(".open-ride-card").forEach(card => card.onclick = () => ride(+card.dataset.r));
-  m.querySelectorAll(".open-preview, .open-avatar").forEach(img => {
+  m.querySelectorAll(".open-avatar").forEach(img => {
     img.onerror = () => { img.hidden = true; };
     if (img.complete && !img.naturalWidth) img.hidden = true;
   });
+  loadOpenRideMaps(m);
   m.querySelectorAll("[data-join]").forEach(b => b.onclick = async e => { e.stopPropagation();
     try { const res = await api("/api/rt/rides/join", {ride: +b.dataset.join}); if (res.status === "joined") ride(+b.dataset.join); else openRides(); }
     catch (e2) { alert(e2.message); } });
+}
+
+function loadOpenRideMaps(container) {
+  const previews = [...container.querySelectorAll("[data-preview]")];
+  if (!previews.length) return;
+  const maps = [];
+  const visibility = new IntersectionObserver(entries => {
+    for (const {target, isIntersecting} of entries) {
+      if (!isIntersecting) continue;
+      visibility.unobserve(target);
+      drawPreview(target);
+    }
+  });
+  const cleanup = new MutationObserver(() => {
+    if (previews[0].isConnected) return;
+    visibility.disconnect();
+    cleanup.disconnect();
+    maps.forEach(map => map.remove());
+  });
+  cleanup.observe(container, {childList: true});
+  previews.forEach(preview => visibility.observe(preview));
+
+  async function drawPreview(preview) {
+    try {
+      const {points} = await api(`/api/rt/rides/${preview.dataset.preview}/preview`);
+      if (!preview.isConnected || !points.length) return;
+      const map = L.map(preview, {
+        zoomControl: false, dragging: false, scrollWheelZoom: false, doubleClickZoom: false,
+        boxZoom: false, keyboard: false, touchZoom: false,
+      });
+      maps.push(map);
+      map.attributionControl.setPrefix(false);
+      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 18, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+      }).addTo(map);
+      const route = L.polyline(points.map(([lon, lat]) => [lat, lon]), {
+        color: "#e85f12", weight: 4, interactive: false,
+      }).addTo(map);
+      L.circleMarker(route.getLatLngs()[0], {
+        radius: 4, color: "#873500", weight: 2, fillColor: "#fff", fillOpacity: 1, interactive: false,
+      }).addTo(map);
+      map.fitBounds(route.getBounds(), {padding: [16, 16], maxZoom: 13});
+    } catch {
+      if (preview.isConnected) preview.hidden = true;
+    }
+  }
 }
 
 async function geocode(q) {
