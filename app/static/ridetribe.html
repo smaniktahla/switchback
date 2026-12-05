@@ -20,7 +20,7 @@ nav{display:flex;gap:.3rem;padding:.4rem;background:#0b0e11;overflow-x:auto}nav 
 main{padding:.8rem;max-width:720px;margin:auto}.card{background:var(--card);border-radius:10px;padding:.8rem;margin:.6rem 0}
 button{background:#2a313a;color:var(--fg);border:0;border-radius:8px;padding:.55rem .8rem;font:inherit;cursor:pointer}
 button.p{background:var(--acc);color:#111}button.on{outline:2px solid var(--acc)}button:disabled{opacity:.5}
-input,select{width:100%;padding:.55rem;border-radius:8px;border:1px solid #333b45;background:#0f1317;color:var(--fg);font:inherit;margin:.2rem 0 .5rem}
+input,select,textarea{width:100%;padding:.55rem;border-radius:8px;border:1px solid #333b45;background:#0f1317;color:var(--fg);font:inherit;margin:.2rem 0 .5rem}
 label{color:var(--mut);font-size:.85rem}.row{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}.row>*{flex:1}
 .chips button{flex:0 0 auto;margin:.15rem;padding:.35rem .6rem;font-size:.85rem}.mut{color:var(--mut);font-size:.85rem}
 .pill{display:inline-block;background:#2a313a;border-radius:99px;padding:.1rem .5rem;margin:.1rem;font-size:.8rem}
@@ -51,6 +51,7 @@ label{color:var(--mut);font-size:.85rem}.row{display:flex;gap:.5rem;align-items:
 #welcome label{display:block}
 #welcome label:has(input[type=checkbox]){padding:.35rem 0}
 #welcome input[type=checkbox]{width:auto;margin-right:.4rem}
+.ride-description{white-space:pre-wrap;overflow-wrap:anywhere}
 .open-organizer{display:flex;gap:.65rem;align-items:center;margin:.65rem 0}
 .open-avatar{width:40px;height:40px;object-fit:cover;border-radius:50%}
 .open-preview{width:100%;aspect-ratio:8/3;min-height:150px;border-radius:8px;background:#101820;overflow:hidden;isolation:isolate}
@@ -593,6 +594,7 @@ async function openRides() {
       return `<article class="card open-ride-card" data-r="${r.id}">
         <button type="button" class="open-ride-link">${esc(r.title)} <span class="pill">${esc(r.ride_type)}</span></button>
         <p class="mut">${esc(date)} · ${esc(time)} · Meet at ${esc(r.meetup_label)} · ${slotsLabel(r.slots)}</p>
+        ${r.description ? `<p class="ride-description">${esc(r.description)}</p>` : ""}
         <div class="open-preview" data-preview="${r.id}" role="region" aria-label="Group route map"></div>
         <div class="open-organizer">
           ${r.organizer_avatar_url ? `<img class="open-avatar" src="${esc(r.organizer_avatar_url)}" alt="" loading="lazy" width="40" height="40">` : ""}
@@ -781,6 +783,10 @@ async function newRide(editId) {
   m.innerHTML = `<div class="card"><h3>${editing ? "Edit ride" : "New group ride"}</h3>
     ${draft ? `<p class="mut">Restored your unsaved draft from ${new Date(draft.saved).toLocaleString()}. <button id="discard" style="flex:0 0 auto">Discard draft, start over</button></p>` : ""}
     <label>Title</label><input id="t" value="${editing ? esc(editing.title) : draft ? esc(draft.t) : "Sunday twisties"}">
+    <label for="ride-description">Ride description (optional)</label>
+    <textarea id="ride-description" rows="3" maxlength="1000" aria-describedby="ride-description-sharing"
+      placeholder="Riding out to Shenandoah, stopping for lunch in Culpeper, then heading back.">${esc(editing?.description ?? draft?.description ?? "")}</textarea>
+    <p id="ride-description-sharing" class="mut">Anyone signed in can read this on an open ride.</p>
     <div class="row"><div><label>Type</label><select id="ty">${Object.entries(rt).map(([k, v]) => `<option value="${k}" ${(editing ? editing.ride_type === k : draft && draft.ty === k) ? "selected" : ""}>${esc(v.label)}</option>`).join("")}</select></div><div><label>Date</label><input id="dt" type="date" value="${editing ? esc(editing.date) : draft ? esc(draft.dt) : ""}"></div></div>
     <label>Departure time (your local time, on the Date above; optional — enables a weather forecast for the ride)</label><input id="da" type="time" value="${editing ? departToInput(editing.depart_at) : draft ? esc(draft.da || "") : ""}">
     <p class="mut">Weather forecasts are only available up to about 16 days ahead; a ride further out than that will show no forecast until it's closer.</p>
@@ -823,9 +829,10 @@ async function newRide(editId) {
   if (editing) $("#cancel").onclick = () => ride(editId);
   function saveDraft() {
     if (editing) return;
-    try { localStorage.setItem(DRAFT_KEY, JSON.stringify({t: $("#t").value, ty: $("#ty").value, dt: $("#dt").value, da: $("#da").value, meetup, wps,
+    try { localStorage.setItem(DRAFT_KEY, JSON.stringify({t: $("#t").value, description: $("#ride-description").value, ty: $("#ty").value, dt: $("#dt").value, da: $("#da").value, meetup, wps,
       destIdx: destWp ? wps.indexOf(destWp) : null, outback: $("#outback").checked, saved: Date.now()})); } catch (e) {}
   }
+  $("#ride-description").oninput = saveDraft;
   $("#t").oninput = saveDraft; $("#dt").oninput = saveDraft; $("#da").oninput = saveDraft; $("#outback").onchange = () => { saveDraft(); preview(); };
 
   if (MAP) MAP.remove(); MAP = L.map("map").setView([38.9, -77.3], 8);
@@ -989,7 +996,7 @@ async function newRide(editId) {
     const stops = wps.filter(w => w.point && w !== destWp).map(w => w.roadId != null
       ? {label: w.label, point: w.point, road_id: w.roadId, road_end: w.roadEnd}
       : {label: w.label, point: w.point});
-    const body = {title: $("#t").value, ride_type: $("#ty").value, date: $("#dt").value, depart_at: departFromInput($("#da").value, $("#dt").value),
+    const body = {title: $("#t").value, description: $("#ride-description").value, ride_type: $("#ty").value, date: $("#dt").value, depart_at: departFromInput($("#da").value, $("#dt").value),
                   meetup: {label: meetup.label, point: meetup.point}, stops,
                   roads: [...$("#roads").querySelectorAll("input:checked")].map(i => ({id: +i.value, flip: !!roadFlip[+i.value]})),
                   destination: (destWp && destWp.point) ? {label: destWp.label || "Destination", point: destWp.point} : null,
@@ -1258,6 +1265,7 @@ async function ride(id) {
   const forecastTooFarOut = forecastSamples.length > 0 && forecastSamples.every(s => s.reason_code === "too_far_out");
   m.innerHTML = `<div class="card"><h3>${esc(r.title)} <span class="pill">${esc(r.ride_type)}</span></h3><p class="mut">${esc(r.date)} · meet at ${esc(r.meetup.label)} · ${dist(r.group_route.km)} group route
     ${r.destination ? " · ends at " + esc(r.destination.label) : " · loop"}${r.out_and_back ? " · out-and-back" : ""}${departed ? " · departs " + esc(departed) : ""}</p>${r.ride_type_note ? `<p class="mut">${esc(r.ride_type_note)}</p>` : ""}
+    ${r.description ? `<p class="ride-description">${esc(r.description)}</p>` : ""}
     <div id="map"></div><p class="mut">Orange: group route out. ${r.out_and_back ? "Gold (dashed): the same roads, retraced home. " : ""}Green: your own approach and return, from your home; only you see these.</p>
     ${r.my_legs.note ? `<p class="mut">${esc(r.my_legs.note)}</p>` : `<p class="mut">Your approach ${dist(r.my_legs.approach.km)}, return ${dist(ret.km)}.</p>`}
     ${r.my_legs.return_retrace ? `<label><input type="checkbox" id="retracechk" style="width:auto" ${useRetrace ? "checked" : ""}> Return home the way I came, instead of the most direct route</label>` : ""}
