@@ -102,6 +102,34 @@ def test_private_ride_invisible_to_a_stranger(rt):
     assert rid not in [x["id"] for x in r["bob"].get("/api/rt/rides/open")[1]["rides"]]
 
 
+def test_ride_description_follows_ride_visibility_and_can_be_edited(rt):
+    _, riders, _ = rt
+    organizer, viewer = riders["alice"], riders["bob"]
+    description = "Ride out to Shenandoah.\nLunch in Culpeper, then head back."
+    status, created = organizer.post("/api/rt/rides", {
+        "title": "Lunch ride", "description": description,
+        "meetup": {"point": MEETUP, "label": "Meetup"},
+    })
+    assert status == 200
+    rid = created["id"]
+    url = f"/api/rt/rides/{rid}?route=0"
+    assert viewer.get(url)[0] == 404
+
+    def listing():
+        return {ride["id"]: ride for ride in viewer.get("/api/rt/rides/open")[1]["rides"]}
+
+    assert rid not in listing()
+    update = "/api/rt/rides/update"
+    assert organizer.post(update, {"ride": rid, "visibility": "open"})[0] == 200
+    assert listing()[rid]["description"] == description
+    assert viewer.get(url)[1]["description"] == description
+    assert organizer.post(update, {"ride": rid, "description": "x" * 1001})[0] == 400
+    assert organizer.post(update, {"ride": rid, "description": "Meet at noon."})[0] == 200
+    assert listing()[rid]["description"] == "Meet at noon."
+    assert organizer.post(update, {"ride": rid, "description": ""})[0] == 200
+    assert viewer.get(url)[1]["description"] == ""
+
+
 def test_open_ride_visible_and_self_joinable_without_approval(rt):
     m, r, ids = rt
     st, created = r["alice"].post("/api/rt/rides", {"title": "Open twisties", "visibility": "open", "max_riders": 2,

@@ -276,6 +276,8 @@ class Tribe:
         if "ride_guidelines" not in {r["name"] for r in store.db.execute("PRAGMA table_info(rt_profiles)")}:
             store.db.execute("ALTER TABLE rt_profiles ADD COLUMN ride_guidelines TEXT NOT NULL DEFAULT '[]'")
         rt_rides_cols = {r["name"] for r in store.db.execute("PRAGMA table_info(rt_rides)")}
+        if "description" not in rt_rides_cols:
+            store.db.execute("ALTER TABLE rt_rides ADD COLUMN description TEXT NOT NULL DEFAULT ''")
         if "visibility" not in rt_rides_cols:
             store.db.execute("ALTER TABLE rt_rides ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private'")
         if "max_riders" not in rt_rides_cols:
@@ -682,6 +684,10 @@ class Tribe:
         if rtype not in RIDE_TYPES:
             raise ApiError(400, f"Ride type must be one of {list(RIDE_TYPES)}.")
         title = str(get("title", existing["title"] if existing else "")).strip()[:80] or "Group ride"
+        description = get("description", existing["description"] if existing else "")
+        if not isinstance(description, str) or len(description.strip()) > 1000:
+            raise ApiError(400, "Ride description must be text up to 1,000 characters.")
+        description = description.strip()
         meetup_in = get("meetup", json.loads(existing["meetup"]) if existing else None)
         if not meetup_in:
             raise ApiError(400, "Meetup is required.")
@@ -711,16 +717,16 @@ class Tribe:
         out_and_back = bool(get("out_and_back", bool(existing["out_and_back"]) if existing else False))
         if out_and_back and roads:
             raise ApiError(400, "Out-and-back retraces the waypoint list, not the roads checkbox list; it isn't available with chosen roads.")
-        return {"title": title, "ride_type": rtype, "ride_date": ride_date, "meetup": meetup, "stops": stops,
+        return {"title": title, "description": description, "ride_type": rtype, "ride_date": ride_date, "meetup": meetup, "stops": stops,
                 "destination": dest, "roads": roads, "depart_at": depart_at, "visibility": visibility,
                 "max_riders": max_riders, "require_approval": require_approval, "out_and_back": out_and_back}
 
     def create_ride(self, uid, req):
         f = self._validate_ride_fields(uid, req)
         with self.s.lock:
-            cur = self.s.x("""INSERT INTO rt_rides(organizer, title, ride_type, ride_date, meetup, stops, roads, destination, created, depart_at,
-                              visibility, max_riders, require_approval, out_and_back) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                           uid, f["title"], f["ride_type"], f["ride_date"], json.dumps(f["meetup"]), json.dumps(f["stops"]), json.dumps(f["roads"]),
+            cur = self.s.x("""INSERT INTO rt_rides(organizer, title, description, ride_type, ride_date, meetup, stops, roads, destination, created, depart_at,
+                              visibility, max_riders, require_approval, out_and_back) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                           uid, f["title"], f["description"], f["ride_type"], f["ride_date"], json.dumps(f["meetup"]), json.dumps(f["stops"]), json.dumps(f["roads"]),
                            json.dumps(f["destination"]) if f["destination"] else None, int(time.time()),
                            _iso(f["depart_at"]) if f["depart_at"] is not None else None,
                            f["visibility"], f["max_riders"], int(f["require_approval"]), int(f["out_and_back"]))
@@ -787,9 +793,9 @@ class Tribe:
             f = self._validate_ride_fields(viewer, req, existing=r)
             depart_at = _iso(f["depart_at"]) if f["depart_at"] is not None else None
             timing_changed = depart_at != r["depart_at"] or json.dumps(f["meetup"]) != r["meetup"]
-            self.s.x("""UPDATE rt_rides SET title=?, ride_type=?, ride_date=?, meetup=?, stops=?, roads=?, destination=?, depart_at=?,
+            self.s.x("""UPDATE rt_rides SET title=?, description=?, ride_type=?, ride_date=?, meetup=?, stops=?, roads=?, destination=?, depart_at=?,
                         visibility=?, max_riders=?, require_approval=?, out_and_back=? WHERE id=?""",
-                     f["title"], f["ride_type"], f["ride_date"], json.dumps(f["meetup"]), json.dumps(f["stops"]), json.dumps(f["roads"]),
+                     f["title"], f["description"], f["ride_type"], f["ride_date"], json.dumps(f["meetup"]), json.dumps(f["stops"]), json.dumps(f["roads"]),
                      json.dumps(f["destination"]) if f["destination"] else None, depart_at,
                      f["visibility"], f["max_riders"], int(f["require_approval"]), int(f["out_and_back"]), rid)
             if timing_changed:
@@ -880,7 +886,7 @@ class Tribe:
                 if error.status != 404:
                     raise
                 profile = {}
-            out.append({"id": r["id"], "title": r["title"], "ride_type": r["ride_type"], "date": r["ride_date"],
+            out.append({"id": r["id"], "title": r["title"], "description": r["description"], "ride_type": r["ride_type"], "date": r["ride_date"],
                         "depart_at": r["depart_at"], "organizer_name": r["organizer_name"],
                         "organizer_years_riding": profile.get("years_riding"),
                         "organizer_styles": profile.get("styles", []),
@@ -1057,7 +1063,7 @@ class Tribe:
         stop_road_ids = {s["road_id"] for s in stops if s.get("road_id") is not None}
         stop_roads = {str(rid_): {"name": by_id[rid_]["name"], "ref": by_id[rid_].get("ref", ""), "line": by_id[rid_]["line"]}
                       for rid_ in stop_road_ids if rid_ in by_id}
-        out = {"id": r["id"], "title": r["title"], "ride_type": r["ride_type"], "ride_type_note": RIDE_TYPES[r["ride_type"]].get("note"),
+        out = {"id": r["id"], "title": r["title"], "description": r["description"], "ride_type": r["ride_type"], "ride_type_note": RIDE_TYPES[r["ride_type"]].get("note"),
                "date": r["ride_date"], "depart_at": r["depart_at"], "organizer": r["organizer"], "meetup": meetup, "stops": stops,
                "roads": roads, "road_details": road_details, "stop_roads": stop_roads, "destination": json.loads(r["destination"]) if r["destination"] else None,
                "attendees": attendees, "coverage": COVERAGE, "deferred": deferred, "guidelines": self.guidelines_view(viewer, rid),
