@@ -88,7 +88,8 @@ body{padding-bottom:calc(3.75rem + env(safe-area-inset-bottom))}
   <button type="button" id="reportopen" hidden>Report a problem</button>
   <form id="reportform" hidden>
     <label for="reportnote">What happened?</label>
-    <textarea id="reportnote" maxlength="2000" required></textarea>
+    <textarea id="reportnote" maxlength="2000" aria-describedby="report-paste-hint" required></textarea>
+    <p class="mut" id="report-paste-hint">Paste a screenshot here or choose an image below.</p>
     <label for="reportfile">Screenshot (optional)</label>
     <input type="file" id="reportfile" accept="image/png,image/jpeg,image/webp">
     <div id="reportpreview" hidden>
@@ -144,22 +145,51 @@ const reportForm = $("#reportform");
 const reportFile = $("#reportfile");
 const reportImage = $("#reportimage");
 const reportStatus = $("#reportstatus");
+const reportNote = $("#reportnote");
 let reportPreviewUrl;
-function clearReportScreenshot() {
+let reportScreenshot;
+function setReportScreenshot(file) {
   if (reportPreviewUrl) URL.revokeObjectURL(reportPreviewUrl);
-  reportPreviewUrl = null;
-  reportFile.value = "";
-  reportImage.removeAttribute("src");
-  $("#reportpreview").hidden = true;
-}
-reportFile.onchange = () => {
-  const file = reportFile.files[0];
-  if (reportPreviewUrl) URL.revokeObjectURL(reportPreviewUrl);
+  reportScreenshot = file;
   reportPreviewUrl = file ? URL.createObjectURL(file) : null;
   $("#reportpreview").hidden = !file;
   if (file) reportImage.src = reportPreviewUrl;
   else reportImage.removeAttribute("src");
+}
+function clearReportScreenshot() {
+  reportFile.value = "";
+  setReportScreenshot(null);
+}
+reportFile.onchange = () => setReportScreenshot(reportFile.files[0] || null);
+reportNote.onpaste = event => {
+  const items = Array.from(event.clipboardData?.items || []);
+  const image = items.find(item => item.kind === "file" && /^image\/(png|jpeg|webp)$/.test(item.type))?.getAsFile();
+  if (!image) return;
+  event.preventDefault();
+  reportFile.value = "";
+  setReportScreenshot(image);
+  flash(reportStatus, "Screenshot attached.", true);
 };
+async function prepareReportScreenshot(file) {
+  const maxBytes = 1_350_000;
+  if (file.size <= maxBytes) return file;
+  const bitmap = await createImageBitmap(file);
+  const canvas = document.createElement("canvas");
+  const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  try {
+    const context = canvas.getContext("2d", {alpha: false});
+    context.fillStyle = "#fff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const reduced = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.82));
+    if (!reduced || reduced.size > maxBytes) throw new Error("Choose a smaller screenshot.");
+    return reduced;
+  } finally {
+    bitmap.close();
+  }
+}
 $("#reportremove").onclick = clearReportScreenshot;
 $("#reportopen").onclick = () => {
   $("#helptitle").textContent = "Report a problem";
@@ -175,10 +205,9 @@ reportForm.onsubmit = async e => {
   const controls = [...reportForm.elements];
   controls.forEach(control => { control.disabled = true; });
   try {
-    const body = {note: $("#reportnote").value, screen: helpTopic};
-    const file = reportFile.files[0];
-    if (file) {
-      if (file.size > 1350000) throw new Error("Choose a screenshot under 1.35 MB.");
+    const body = {note: reportNote.value, screen: helpTopic};
+    if (reportScreenshot) {
+      const file = await prepareReportScreenshot(reportScreenshot);
       body.screenshot = await new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(reader.result.split(",", 2)[1]);
