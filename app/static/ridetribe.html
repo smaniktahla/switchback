@@ -119,6 +119,7 @@ const HELP_TOPICS = {
 };
 let helpTopic = "login";
 const helpDialog = $("#helpguide");
+let reportCloseTimer;
 const helpContent = $("#helpcontent");
 function renderHelp(topic) {
   $("#reportform").hidden = true;
@@ -131,7 +132,11 @@ function renderHelp(topic) {
     ? `<ul>${Object.entries(HELP_TOPICS).map(([key, [title]]) => `<li><button type="button" data-help="${key}">${esc(title)}</button></li>`).join("")}</ul>`
     : `<p>${esc(HELP_TOPICS[topic][1])}</p>`;
 }
-$("#helpopen").onclick = () => { renderHelp(helpTopic); helpDialog.showModal(); };
+$("#helpopen").onclick = () => {
+  clearTimeout(reportCloseTimer);
+  renderHelp(helpTopic);
+  helpDialog.showModal();
+};
 $("#helptopics").onclick = () => { renderHelp(null); helpContent.querySelector("button").focus(); };
 helpContent.onclick = e => {
   const topic = e.target.dataset.help;
@@ -192,6 +197,8 @@ async function prepareReportScreenshot(file) {
 }
 $("#reportremove").onclick = clearReportScreenshot;
 $("#reportopen").onclick = () => {
+  clearTimeout(reportCloseTimer);
+  reportStatus.textContent = "";
   $("#helptitle").textContent = "Report a problem";
   $("#helptopics").hidden = true;
   $("#reportopen").hidden = true;
@@ -219,6 +226,9 @@ reportForm.onsubmit = async e => {
     reportForm.reset();
     clearReportScreenshot();
     flash(reportStatus, "Report sent.", true);
+    reportCloseTimer = setTimeout(() => {
+      if (helpDialog.open && !reportForm.hidden) helpDialog.close();
+    }, 1500);
   } catch (error) {
     flash(reportStatus, error.message);
   } finally {
