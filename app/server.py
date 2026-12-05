@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import ssl
 import sys
 import urllib.request
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -19,6 +20,10 @@ HERE = Path(__file__).resolve().parent
 GH = os.environ.get("SWITCHBACK_GH", "http://localhost:8989")
 PORT = int(os.environ.get("SWITCHBACK_PORT", "8940"))
 CANDIDATES_PATH = Path(os.environ.get("SWITCHBACK_CANDIDATES", HERE / "data" / "candidates.json"))
+# Set both to serve HTTPS directly (self-signed is fine; browsers only require https/localhost to allow
+# navigator.geolocation at all -- which page, CA, or trust state doesn't matter to that specific gate).
+TLS_CERT = os.environ.get("SWITCHBACK_TLS_CERT")
+TLS_KEY = os.environ.get("SWITCHBACK_TLS_KEY")
 try:
     with CANDIDATES_PATH.open() as candidates_file:
         DATA = json.load(candidates_file)
@@ -638,5 +643,12 @@ if __name__ == "__main__":
         print(f"\n  FIRST RUN: open the app and create the admin account.\n  Setup code: {STORE.setup_code()}\n")
     elif not AUTH_ON:
         owner_user()
-    print(f"Switchback on http://0.0.0.0:{PORT}  (GraphHopper: {GH}, {len(BY_ID)} candidates, accounts {'on' if AUTH_ON else 'off'})", flush=True)
-    ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()
+    httpd = ThreadingHTTPServer(("0.0.0.0", PORT), H)
+    scheme = "http"
+    if TLS_CERT and TLS_KEY:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(TLS_CERT, TLS_KEY)
+        httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+        scheme = "https"
+    print(f"Switchback on {scheme}://0.0.0.0:{PORT}  (GraphHopper: {GH}, {len(BY_ID)} candidates, accounts {'on' if AUTH_ON else 'off'})", flush=True)
+    httpd.serve_forever()
