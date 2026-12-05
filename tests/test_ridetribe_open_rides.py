@@ -72,12 +72,10 @@ def test_open_ride_card_shows_visible_organizer_and_group_route(rt):
     assert row["depart_at"] == "2030-01-02T15:00:00Z"
     assert row["organizer_years_riding"] == 12
     assert viewer.get(row["organizer_avatar_url"])[0] == 200
-    preview = f"/api/rt/rides/{rid}/preview.png"
-    status, png = viewer.get(preview)
+    preview = f"/api/rt/rides/{rid}/preview"
+    status, geometry = viewer.get(preview)
     assert status == 200
-    with Image.open(io.BytesIO(png)) as thumbnail:
-        assert thumbnail.size == (640, 240)
-        assert any(color == (255, 138, 61) for _, color in thumbnail.getcolors())
+    assert geometry == {"points": [MEETUP, [-77.2, 38.6]]}
     assert Client(viewer.port).get(preview)[0] == 401
 
     organizer.post("/api/rt/profile", {"discoverable": False})
@@ -91,7 +89,7 @@ def test_private_ride_invisible_to_a_stranger(rt):
     st, created = r["alice"].post("/api/rt/rides", {"title": "Private ride", "meetup": {"point": MEETUP, "label": "Meetup"}})
     rid = created["id"]
     assert r["bob"].get(f"/api/rt/rides/{rid}")[0] == 404
-    assert r["bob"].get(f"/api/rt/rides/{rid}/preview.png")[0] == 404
+    assert r["bob"].get(f"/api/rt/rides/{rid}/preview")[0] == 404
     assert r["bob"].post("/api/rt/rides/join", {"ride": rid})[0] == 404
     # not in the open-rides listing either
     assert rid not in [x["id"] for x in r["bob"].get("/api/rt/rides/open")[1]["rides"]]
