@@ -55,7 +55,9 @@ def test_open_ride_card_shows_visible_organizer_and_group_route(rt):
     photo = io.BytesIO()
     Image.new("RGB", (12, 12), "red").save(photo, "JPEG")
     assert organizer.post("/api/rt/avatar", {"image": base64.b64encode(photo.getvalue()).decode()})[0] == 200
-    assert organizer.post("/api/rt/profile", {"years_riding": 12, "discoverable": True})[0] == 200
+    assert organizer.post("/api/rt/profile", {"years_riding": 12, "discoverable": True, "styles": ["scenic"]})[0] == 200
+    assert organizer.post("/api/rt/bikes", {"category": "touring", "make_model": "Private model"})[0] == 200
+    assert organizer.post("/api/rt/bikes", {"category": "touring"})[0] == 200
     status, created = organizer.post("/api/rt/rides", {
         "title": "Preview test", "ride_type": "standard", "visibility": "open", "date": "2030-01-02",
         "depart_at": "2030-01-02T15:00:00Z", "meetup": {"point": MEETUP, "label": "Meetup"},
@@ -71,6 +73,9 @@ def test_open_ride_card_shows_visible_organizer_and_group_route(rt):
     assert row["date"] == "2030-01-02"
     assert row["depart_at"] == "2030-01-02T15:00:00Z"
     assert row["organizer_years_riding"] == 12
+    assert row["organizer_styles"] == ["scenic"]
+    assert row["organizer_bike_categories"] == ["touring"]
+    assert "Private model" not in str(row)
     assert viewer.get(row["organizer_avatar_url"])[0] == 200
     preview = f"/api/rt/rides/{rid}/preview"
     status, geometry = viewer.get(preview)
@@ -82,6 +87,8 @@ def test_open_ride_card_shows_visible_organizer_and_group_route(rt):
     row = listing_row()
     assert row["organizer_avatar_url"] is None
     assert row["organizer_years_riding"] is None
+    assert row["organizer_styles"] == []
+    assert row["organizer_bike_categories"] == []
 
 
 def test_private_ride_invisible_to_a_stranger(rt):

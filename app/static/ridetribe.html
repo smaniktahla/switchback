@@ -574,13 +574,20 @@ async function openRides() {
       const date = Number.isNaN(rideDate.getTime()) ? (r.date || "Date TBD") : rideDate.toLocaleDateString([], {dateStyle: "medium"});
       const time = r.depart_at ? new Date(r.depart_at).toLocaleTimeString([], {timeStyle: "short"}) : "Time TBD";
       const experience = r.organizer_years_riding;
+      const summary = [
+        experience == null ? "" : `${experience} ${experience === 1 ? "year" : "years"} riding`,
+        r.organizer_styles?.length ? `Rides ${r.organizer_styles.join(", ")}` : "",
+        r.organizer_bike_categories?.length ? `Bikes: ${r.organizer_bike_categories.join(", ")}` : "",
+      ].filter(Boolean);
       return `<article class="card open-ride-card" data-r="${r.id}">
         <button type="button" class="open-ride-link">${esc(r.title)} <span class="pill">${esc(r.ride_type)}</span></button>
         <p class="mut">${esc(date)} · ${esc(time)} · Meet at ${esc(r.meetup_label)} · ${slotsLabel(r.slots)}</p>
         <div class="open-preview" data-preview="${r.id}" role="region" aria-label="Group route map"></div>
         <div class="open-organizer">
           ${r.organizer_avatar_url ? `<img class="open-avatar" src="${esc(r.organizer_avatar_url)}" alt="" loading="lazy" width="40" height="40">` : ""}
-          <div><b>${esc(r.organizer_name)}</b><div class="mut">Organizer${experience == null ? "" : ` · ${experience} ${experience === 1 ? "year" : "years"} riding`}</div></div>
+          <div><b>${esc(r.organizer_name)}</b><div class="mut">Organizer</div>
+            ${summary.length ? `<div class="mut">${esc(summary.join(" · "))}</div>` : ""}
+          </div>
         </div>
         <div class="row">${r.mine ? `<span class="mut">You're on this ride</span>` : r.pending ? `<span class="mut">Request pending</span>` :
           r.slots.available === 0 ? `<span class="mut">Full</span>` : `<button class="p" data-join="${r.id}" style="flex:0 0 auto">${r.require_approval ? "Request to join" : "Join"}</button>`}</div>

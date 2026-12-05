@@ -856,6 +856,8 @@ class Tribe:
             out.append({"id": r["id"], "title": r["title"], "ride_type": r["ride_type"], "date": r["ride_date"],
                         "depart_at": r["depart_at"], "organizer_name": r["organizer_name"],
                         "organizer_years_riding": profile.get("years_riding"),
+                        "organizer_styles": profile.get("styles", []),
+                        "organizer_bike_categories": list(dict.fromkeys(bike["category"] for bike in profile.get("bikes", []))),
                         "organizer_avatar_url": (f"/api/rt/riders/{r['organizer']}/avatar?v={profile['avatar_updated']}"
                                                  if profile.get("avatar_updated") else None),
                         "meetup_label": json.loads(r["meetup"])["label"],
