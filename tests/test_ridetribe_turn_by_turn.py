@@ -38,6 +38,7 @@ def fake_gh(a, b, prof="car", instructions=False):
     raw = [
         {"text": "Continue onto Fake Street", "distance": d / 2, "time": (d / 2) / 20 * 1000, "sign": 0, "interval": [0, 1]},
         {"text": "Turn left onto Other Street", "distance": d / 2, "time": (d / 2) / 20 * 1000, "sign": -2, "interval": [1, 2]},
+        {"text": "Arrive at destination", "distance": 0.0, "time": 0, "sign": 4, "interval": [2, 2]},
     ]
     return co, d, d / 20, raw
 
@@ -67,9 +68,12 @@ def test_connector_leg_carries_real_turn_instructions(rt):
     connectors = [p for p in v["group_route"]["parts"] if p["kind"] == "connector"]
     assert len(connectors) == 1
     instr = connectors[0]["instructions"]
+    # the fake's 3rd raw maneuver is GraphHopper's generic "Arrive at destination" (sign 4) that ends every
+    # independently-routed leg -- dropped here, since this leg isn't actually the end of the ride
     assert len(instr) == 2
     assert instr[0]["text"] == "Continue onto Fake Street" and instr[0]["sign"] == 0
     assert instr[1]["text"] == "Turn left onto Other Street" and instr[1]["sign"] == -2
+    assert all(i["sign"] != 4 for i in instr)
     # each instruction's own point range, not the whole leg
     assert len(instr[0]["points"]) == 2 and len(instr[1]["points"]) == 2
 

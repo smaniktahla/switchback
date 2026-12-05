@@ -140,11 +140,17 @@ def _hav_km(a, b):
 def _nav_instructions(co, raw):
     """Normalize GraphHopper's own turn-by-turn maneuvers (real streets, real turns) into the shape the Ride
     tab wants: each one carries its own short stretch of the route's coordinates, so the client never has to
-    re-derive point ranges from a separate interval index. `raw` is None when the caller didn't ask for them."""
+    re-derive point ranges from a separate interval index. `raw` is None when the caller didn't ask for them.
+
+    Every leg here (the approach, each connector, the return) is its own independent GraphHopper call, and
+    GraphHopper always appends a zero-distance "Arrive at destination" (sign 4) to the end of each one -- not
+    just the whole ride's actual end. Concatenated across several legs that reads as having "arrived" several
+    times over, so it's dropped here rather than shown as a real step; the next leg's own first maneuver (or,
+    for the last leg, simply running out of steps) already says the same thing without the noise."""
     if not raw:
         return []
     return [{"text": i["text"], "km": round(i["distance"] / 1000, 3), "sign": i["sign"],
-             "points": [c[:2] for c in co[i["interval"][0]:i["interval"][1] + 1]]} for i in raw]
+             "points": [c[:2] for c in co[i["interval"][0]:i["interval"][1] + 1]]} for i in raw if i["sign"] != 4]
 
 
 def _parse_depart_at(s):
